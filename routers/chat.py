@@ -202,10 +202,30 @@ async def _events(response, max_bytes: int) -> AsyncIterator[Tuple[str, str]]:
         yield "\n".join(data_lines), event_name
 
 
+async def _warm_up_brief_answer(service, session_id, token, options, english: bool) -> None:
+    """上游的“深度研判/xxhd”是对同一会话里已有简版回答的二次展开。
+
+    新会话直接发 xxhd 只会回一句“请先获取简版回答后，再查看详细回答”，
+    因此深度模式先在同一会话里正常问一次，把简版答案读掉丢弃，再请求详情。
+    简版失败不阻断，让详情请求照常报出真实错误。
+    """
+    try:
+        async with await service.request_chat_stream(
+            session_id, options.prompt, options.files, token,
+            is_deep_mode=False, is_english_mode=english, stream=True,
+            temperature=options.temperature, max_tokens=options.max_tokens,
+        ) as warm:
+            await warm.aread()
+    except Exception:
+        logger.warning("Brief pre-answer failed for deep mode; continuing to detailed request")
+
+
 async def _chat_text(service, session_id, token, options, state: StreamState) -> AsyncIterator[str]:
     deep, english = CHAT_MODELS[options.model]
     cfg = getattr(service, "cfg", config)
     try:
+        if deep:
+            await _warm_up_brief_answer(service, session_id, token, options, english)
         async with await service.request_chat_stream(
             session_id, options.prompt, options.files, token,
             is_deep_mode=deep, is_english_mode=english, stream=True,
@@ -263,10 +283,20 @@ async def chat_completions(request: Request):
         options = OpenAIAdapter.validate_chat(payload, cfg.default_model, getattr(cfg, "max_chat_chars", 128000))
         # The supplied history is the sole source of context; no message hash
         # or shared upstream session can mix accounts or conversation branches.
-        session_id = await service.create_session(token)
-        state = StreamState()
-        upstream = _chat_text(service, session_id, token, options, state)
-        first = await upstream.__anext__()
+        async def open_stream():
+            sid = await service.create_session(token)
+            st = StreamState()
+            gen = _chat_text(service, sid, token, options, st)
+            return sid, st, gen, await gen.__anext__()
+
+        try:
+            session_id, state, upstream, first = await open_stream()
+        except APIError as denied:
+            # 上游风控偶发 403 时同一会话已被标记，换新会话重试一次通常可用。
+            if denied.status_code != 403:
+                raise
+            logger.warning("Upstream denied the chat request; retrying once with a fresh session.")
+            session_id, state, upstream, first = await open_stream()
     except APIError as error:
         return error.response()
     except asyncio.CancelledError:

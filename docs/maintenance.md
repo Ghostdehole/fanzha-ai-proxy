@@ -53,3 +53,28 @@
 - 不自动重放已产生文本的聊天，也不针对普通网络失败/限流无限重试。
 - 仅支持单进程管理同一套轮换凭证；未实现分布式刷新锁或多副本协调。
 - 上游接口是否仍可用、实际模型质量、额度规则和音频/图片解码能力不由模拟测试证明。
+
+## 本地补丁（2026-12-05）：深度模式改为同会话两步请求
+
+- 现象：`fanzha-ai-deep` / `fanzha-ai-en-deep` 单轮调用只返回「请先获取简版回答后，再查看详细回答」；带助手历史调用返回 502。
+- 原因：上游 `answer_mode=detailed` + `params.special_type=xxhd` 是对**同一会话中已有简版回答**的二次展开；代理每次请求新建会话，因此没有可展开对象。
+- 处理：`routers/chat.py` 新增 `_warm_up_brief_answer()`。深度模型先在同一 `session_id` 以 `stream=True`、`is_deep_mode=False` 正常提问并读完（`aread()`）丢弃简版内容，再发起 `xxhd` 详情请求，详情结果照常流式返回客户端。简版失败只记 warning，不阻断详情请求的真实错误。
+- 注意：深度模型现在每次请求消耗上游两条问答额度（简版 + 详情），耗时约为标准模式的两倍；标准/英文非深度模式不受影响。
+- 验证：`fanzha-ai` 标准模式 200 正常；`fanzha-ai-deep` 流式 200，返回真实研判正文（非提示语），`finish_reason=stop`。
+
+## 本地新增（2026-12-05）：浏览器对话页 `/chat`
+
+- 新增 `templates/chat.html` 与 `routers/webchat.py`；`main.py` 注册 `webchat_router`。
+- `GET /chat`：经 `check_proxy_access` 鉴权后返回页面，使用一次性 nonce 的 CSP（`script-src`/`style-src` 均限 nonce，`connect-src 'self'`），不引入任何外部 CDN。
+- `GET /`：Accept 含 `text/html` 时 307 跳转 `/chat`，其余（含 curl、监控探针）继续返回原有 JSON 存活信息，向后兼容。
+- 页面能力：模型切换、SSE 流式渲染、停止/复制、Markdown 轻量渲染（先转义后处理行内语法，杜绝 HTML 注入）、`localStorage` 历史、主题切换、`/usage` 配额徽标。
+- `/usage` 看板新增「Chat」入口链接；看板 i18n 字典未含 `chatBtn` 时保留原文，不影响现有语言切换。
+- 鉴权：启用 `PROXY_API_KEY` 时浏览器无法附带请求头，`/chat` 返回专门的 401 说明页，不泄露令牌信息。
+- 验证：Playwright（Edge headless）实测首屏渲染、真实对话流式回答、配额读取、刷新恢复历史、暗色主题，控制台无报错。
+
+## 本地新增（2026-12-05）：聊天 403 自动重试
+
+- 现象：`POST /api/ai/chat?type=0` 偶发 403，同账号 `create_session`、usage 均 200；直连复测带/不带 `X-Chat-Key` 都返回 200，说明不是密钥或令牌失效，而是上游风控抖动。
+- 处理：`routers/chat.py` 的 `chat_completions` 把「建会话 + 首帧」封装为 `open_stream()`；首帧抛 403 时打 warning，换新会话重试一次，其余错误码不重试。同会话已被风控标记，复用无意义。
+- 前端：`templates/chat.html` 按状态码给差异化提示（403 风控/401 令牌/429 额度/502·504 网络），不再统一显示「检查 start.bat」。
+- 验证：本地假上游（首次 chat 403、第二次 SSE）跑通：403 → warning → 新会话 → 200，返回「重试之后成功了。」；真实上游连续两问均 200。

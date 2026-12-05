@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from auth import get_upstream_token
 from config import config, logger
@@ -165,7 +165,6 @@ def _response_headers(nonce: Optional[str] = None) -> Dict[str, str]:
     return headers
 
 
-@router.get("/")
 @router.get("/health")
 async def health_check():
     """Public process liveness only; does not test upstream connectivity/auth."""
@@ -173,6 +172,14 @@ async def health_check():
         content={"status": "ok", "service": "fanzha-ai-proxy", "check": "liveness", "upstream_checked": False, "timestamp": int(time.time())},
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/")
+async def root(request: Request):
+    """Browsers land on the chat UI; scripts keep the JSON liveness payload."""
+    if "text/html" in request.headers.get("accept", "").lower():
+        return RedirectResponse(url="/chat", status_code=307)
+    return await health_check()
 
 
 @router.get("/usage")

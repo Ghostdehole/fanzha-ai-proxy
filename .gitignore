@@ -34,3 +34,6 @@ Thumbs.db
 build/
 dist/
 *.egg-info/
+
+# 取号脚本的浏览器配置目录（含登录 cookie，勿提交）
+.browser-profile/
