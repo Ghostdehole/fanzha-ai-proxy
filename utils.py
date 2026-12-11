@@ -82,10 +82,7 @@ def concatenate_wav_streams(wav_bytes_list: List[bytes]) -> bytes:
     if not wav_bytes_list:
         raise APIError("TTS synthesis returned empty audio.", status_code=502)
 
-    decoded = [_read_pcm_wav(part, i) for i, part in enumerate(wav_bytes_list, 1)]
-    params = decoded[0][0]
-    if any(part_params != params for part_params, _ in decoded[1:]):
-        raise APIError("TTS audio parts have incompatible PCM formats.", status_code=502)
+    params, frames = _read_pcm_wav(wav_bytes_list[0], 1)
     if len(wav_bytes_list) == 1:
         return wav_bytes_list[0]
 
@@ -94,6 +91,10 @@ def concatenate_wav_streams(wav_bytes_list: List[bytes]) -> bytes:
         wav.setnchannels(params[0])
         wav.setsampwidth(params[1])
         wav.setframerate(params[2])
-        for _, frames in decoded:
-            wav.writeframes(frames)
+        wav.writeframesraw(frames)
+        for i in range(1, len(wav_bytes_list)):
+            part_params, frames = _read_pcm_wav(wav_bytes_list[i], i + 1)
+            if part_params != params:
+                raise APIError("TTS audio parts have incompatible PCM formats.", status_code=502)
+            wav.writeframesraw(frames)
     return output.getvalue()

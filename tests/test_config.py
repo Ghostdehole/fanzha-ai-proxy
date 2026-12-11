@@ -35,6 +35,14 @@ def test_chat_key_accepts_visible_ascii_without_rewriting():
     assert AppConfig(chat_key=value).chat_key == value
 
 
+def test_configuration_repr_omits_all_credentials():
+    credentials = dict(access_token="access-example", refresh_token="refresh-example",
+                       proxy_api_key="proxy-example", chat_key="chat-example")
+    description = repr(AppConfig(**credentials))
+    for name, value in credentials.items():
+        assert name not in description and value not in description
+
+
 def test_client_validates_custom_configuration_too():
     from types import SimpleNamespace
     with pytest.raises(ValueError, match="FANZHA_CHAT_KEY"):

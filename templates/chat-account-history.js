@@ -179,6 +179,7 @@ window.createAccountHistory = function ({ current, open, leave, error }) {
   }
 
   function changeOwner(owner) {
+    items = new Map();
     if (scope) window.chatVoice?.clearAudio?.();
     cancelOpen();
     if (current()?.remoteId && current().scope !== owner) leave();
@@ -289,14 +290,14 @@ window.createAccountHistory = function ({ current, open, leave, error }) {
       while (page !== null) {
         const data = await json("/chat/history?page=" + page, job);
         if (listJob !== job) return;
-        if (typeof data.scope !== "string" || !data.scope || !Array.isArray(data.items)) throw new Error();
+        if (typeof data.scope !== "string" || !data.scope) throw new Error();
         if (owner !== undefined && owner !== data.scope) {
           changeOwner("");
-          items = new Map();
           throw new Error();
         }
         owner = data.scope;
         if (owner !== scope) { changeOwner(owner); progressive = true; }
+        if (!Array.isArray(data.items)) throw new Error();
         const previousCount = seen.size;
         for (const item of data.items) {
           if (typeof item?.id !== "string" || !item.id || typeof item.title !== "string") throw new Error();
@@ -305,8 +306,8 @@ window.createAccountHistory = function ({ current, open, leave, error }) {
         if (progressive) { items = seen; render(); }
         const next = data.next_page;
         // An official page containing only soft-deleted rows may be empty and still have a successor.
-        if (next !== null && (!Number.isSafeInteger(next) || next <= page ||
-            (data.items.length > 0 && previousCount === seen.size))) throw new Error();
+        if ((next !== null && (!Number.isSafeInteger(next) || next <= page)) ||
+            (data.items.length > 0 && previousCount === seen.size)) throw new Error();
         page = next;
       }
       if (!progressive) {
@@ -325,10 +326,7 @@ window.createAccountHistory = function ({ current, open, leave, error }) {
     } catch (err) {
       if (listJob !== job) return;
       state = "failure";
-      if ([401,403].includes(err.status)) {
-        changeOwner("");
-        items = new Map();
-      }
+      if ([401,403].includes(err.status)) changeOwner("");
       if (verification) notice.textContent = "尚未确认删除结果，请刷新对话列表重新核对。";
     } finally {
       if (listJob === job) { listJob = null; render(); }

@@ -73,6 +73,24 @@ def test_self_check_reports_unauthorized_before_reading_model_list(monkeypatch, 
     assert paths == ["/health", "/v1/models"]
 
 
+@pytest.mark.parametrize("delta,message", [
+    ({"role": "assistant"}, "without any reply text"),
+    (None, "Invalid chat stream delta"),
+])
+def test_self_check_requires_reply_text(monkeypatch, capsys, delta, message):
+    def handle(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": []})
+        event = json.dumps({"choices": [{"delta": delta}]})
+        return httpx.Response(200, text=f"data: {event}\n\ndata: [DONE]\n\n")
+
+    configure(monkeypatch, handle)
+    assert self_check.main([]) == 1
+    assert message in capsys.readouterr().err
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows cmd launcher")
 @pytest.mark.parametrize("shell_port", [None, "19124"])
 def test_launcher_uses_configured_port_without_overwriting_it(tmp_path, shell_port):

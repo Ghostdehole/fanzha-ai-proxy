@@ -6,13 +6,13 @@ from html.parser import HTMLParser
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
+import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from account_display import public_profile
 from errors import APIError
-from routers import dashboard
+from routers import audio_router, chat_router, dashboard
 
 
 @pytest.fixture
@@ -21,22 +21,27 @@ def usage():
 
 
 @pytest.fixture
-def client(monkeypatch, usage):
+def dashboard_app():
+    app = FastAPI()
+    app.include_router(dashboard.router)
+    return app
+
+
+@pytest.fixture
+async def client(monkeypatch, usage, dashboard_app):
     service = SimpleNamespace(access_token="private-credential-should-not-display",
                               fetch_usage=AsyncMock(return_value=usage), fetch_profile=AsyncMock(return_value={}))
-    app = FastAPI()
-    app.state.service = service
-    app.include_router(dashboard.router)
+    dashboard_app.state.service = service
     monkeypatch.setattr(dashboard, "get_upstream_token", lambda request, service: None)
-    with TestClient(app) as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(dashboard_app), base_url="http://127.0.0.1") as client:
         yield client, service
 
 
 @pytest.mark.parametrize("path", ["/usage", "/v1/dashboard/billing/usage"])
 @pytest.mark.parametrize("accept", ["application/json", "application/json, */*", "application/json;q=1, text/html;q=0.5", "application/*", ""])
-def test_usage_json_negotiation_preserves_success(client, usage, path, accept):
+async def test_usage_json_negotiation_preserves_success(client, usage, path, accept):
     http, service = client
-    response = http.get(path, headers={"Accept": accept})
+    response = await http.get(path, headers={"Accept": accept})
     assert response.status_code == 200
     assert response.json() == usage
     assert response.headers["Cache-Control"] == "no-store"
@@ -46,9 +51,9 @@ def test_usage_json_negotiation_preserves_success(client, usage, path, accept):
 
 
 @pytest.mark.parametrize("accept", ["text/html", "text/html,application/xhtml+xml,*/*;q=0.8", "*/*", "text/html;q=1, application/json;q=0.5"])
-def test_html_success_security_headers_and_controls(client, accept):
+async def test_html_success_security_headers_and_controls(client, accept):
     http, service = client
-    response = http.get("/usage", headers={"Accept": accept})
+    response = await http.get("/usage", headers={"Accept": accept})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
     assert 'data-state="normal"' in response.text
@@ -77,13 +82,27 @@ def test_html_success_security_headers_and_controls(client, accept):
     assert response.headers["X-Content-Type-Options"] == "nosniff"
 
 
+async def test_runtime_fields_follow_the_running_application(client, monkeypatch, dashboard_app):
+    http, service = client
+    service.cfg = SimpleNamespace(host="::1", port=9090)
+    monkeypatch.setattr(dashboard_app, "version", "4.3.1-test")
+    before = (await http.get("/usage", headers={"Accept": "text/html"})).text
+    assert "<code>[::1]:9090</code>" in before
+    assert "<code>fanzha-ai-proxy v4.3.1-test</code>" in before
+    assert "已挂载接口</dt><dd>—</dd>" in before
+    dashboard_app.include_router(chat_router)
+    dashboard_app.include_router(audio_router)
+    after = (await http.get("/usage", headers={"Accept": "text/html"})).text
+    assert "已挂载接口</dt><dd>Chat · Deep (xxhd) · English (en) · TTS · ASR</dd>" in after
+
+
 @pytest.mark.parametrize("status_code", [401, 429, 502, 504])
 @pytest.mark.parametrize("accept", ["text/html", "application/json, */*"])
-def test_upstream_failures_keep_http_status_and_unknown_state(client, status_code, accept):
+async def test_upstream_failures_keep_http_status_and_unknown_state(client, status_code, accept):
     http, service = client
     error = APIError("Upstream quota unavailable <img src=x onerror=alert(1)>.", status_code=status_code, headers={"Retry-After": "60"})
     service.fetch_usage.side_effect = error
-    response = http.get("/usage", headers={"Accept": accept})
+    response = await http.get("/usage", headers={"Accept": accept})
     assert response.status_code == status_code
     assert response.headers["Retry-After"] == "60"
     assert response.headers["Cache-Control"] == "no-store"
@@ -99,23 +118,23 @@ def test_upstream_failures_keep_http_status_and_unknown_state(client, status_cod
         assert response.json() == error.as_dict()
 
 
-def test_unexpected_error_does_not_expose_exception_or_credentials(client, caplog):
+async def test_unexpected_error_does_not_expose_exception_or_credentials(client, caplog):
     http, service = client
     secret = "https://upstream.invalid/?access_token=very-private-credential"
     service.fetch_usage.side_effect = RuntimeError(secret)
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 502
     assert 'data-state="unknown"' in response.text
     assert secret not in response.text
     assert secret not in caplog.text
 
 
-def test_auth_error_does_not_query_upstream(client, monkeypatch):
+async def test_auth_error_does_not_query_upstream(client, monkeypatch):
     http, service = client
     def no_auth(request, service):
         raise APIError("Missing access token.", status_code=401)
     monkeypatch.setattr(dashboard, "get_upstream_token", no_auth)
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 401
     assert 'data-state="unknown"' in response.text
     service.fetch_usage.assert_not_awaited()
@@ -128,44 +147,44 @@ def test_auth_error_does_not_query_upstream(client, monkeypatch):
     ("limit", None), ("used", 1 << 54), ("used", {}), ("limit", []),
     ("banned", "false"), ("exceeded", 0), ("ban_ttl", -1),
 ])
-def test_malformed_telemetry_is_unavailable_not_green(client, usage, key, value):
+async def test_malformed_telemetry_is_unavailable_not_green(client, usage, key, value):
     http, service = client
     malformed = copy.deepcopy(usage)
     malformed["data"][key] = value
     service.fetch_usage.return_value = malformed
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 502
     assert 'data-state="unknown"' in response.text
     assert 'data-state="normal"' not in response.text
 
 
 @pytest.mark.parametrize("key", ["remaining", "used", "limit", "banned", "exceeded"])
-def test_missing_required_telemetry_is_unavailable(client, usage, key):
+async def test_missing_required_telemetry_is_unavailable(client, usage, key):
     http, service = client
     malformed = copy.deepcopy(usage)
     del malformed["data"][key]
     service.fetch_usage.return_value = malformed
-    response = http.get("/usage", headers={"Accept": "application/json"})
+    response = await http.get("/usage", headers={"Accept": "application/json"})
     assert response.status_code == 502
     assert response.json()["error"]["type"] == "upstream_error"
 
 
 @pytest.mark.parametrize("malformed", [None, [], {}, {"data": None}, {"data": []}, {"data": {}}])
-def test_malformed_top_level_payload_is_unavailable(client, malformed):
+async def test_malformed_top_level_payload_is_unavailable(client, malformed):
     http, service = client
     service.fetch_usage.return_value = malformed
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 502
     assert 'data-state="unknown"' in response.text
 
 
-def test_optional_role_and_ban_ttl_can_be_absent(client, usage):
+async def test_optional_role_and_ban_ttl_can_be_absent(client, usage):
     http, service = client
     minimal = copy.deepcopy(usage)
     del minimal["data"]["role"]
     del minimal["data"]["ban_ttl"]
     service.fetch_usage.return_value = minimal
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 200
     assert 'data-state="normal"' in response.text
     assert "UNKNOWN" in response.text
@@ -178,12 +197,12 @@ def test_optional_role_and_ban_ttl_can_be_absent(client, usage):
     ({"remaining": 0, "limit": 0}, "exceeded"),
     ({"remaining": 0, "used": 20, "limit": 5e-324}, "exceeded"),
 ])
-def test_valid_restriction_states_and_zero_limits(client, usage, changes, state):
+async def test_valid_restriction_states_and_zero_limits(client, usage, changes, state):
     http, service = client
     payload = copy.deepcopy(usage)
     payload["data"].update(changes)
     service.fetch_usage.return_value = payload
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 200
     assert f'data-state="{state}"' in response.text
 
@@ -232,7 +251,7 @@ def test_direct_render_of_bad_business_response_is_unknown(usage):
     assert 'data-state="unknown"' in dashboard.render_dashboard_html(usage, "configured")
 
 
-def test_profile_sources_are_separate_and_html_preview_only_shows_public_fields(client, usage):
+async def test_profile_sources_are_separate_and_html_preview_only_shows_public_fields(client, usage):
     http, service = client
     fields = {
         "nickname": "Example <Reader>", "role": "USER", "isVip": False,
@@ -246,7 +265,7 @@ def test_profile_sources_are_separate_and_html_preview_only_shows_public_fields(
     usage["data"].update(fields, **private)
     usage["message"] = "hidden-diagnostic"
     service.fetch_usage.return_value = usage
-    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    page = (await http.get("/usage", headers={"Accept": "text/html"})).text
     for key, value in fields.items():
         row = re.search(rf'<tr data-profile-key="{key}".*?</tr>', page).group()
         display = {True: "Yes", False: "No"}[value] if isinstance(value, bool) else str(value)
@@ -256,16 +275,16 @@ def test_profile_sources_are_separate_and_html_preview_only_shows_public_fields(
     preview = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))
     assert preview == {"code": 200, "message": "[redacted]", "data": {key: val for key, val in usage["data"].items() if key not in private}}
     # Machine clients keep the original upstream response even when it has extensions.
-    assert http.get("/usage", headers={"Accept": "application/json"}).json() == usage
+    assert (await http.get("/usage", headers={"Accept": "application/json"})).json() == usage
 
 
-def test_malformed_optional_profile_fields_leave_quota_available(client, usage):
+async def test_malformed_optional_profile_fields_leave_quota_available(client, usage):
     http, service = client
     usage["data"].update({"nickname": {"unwanted": "nested-private"}, "isVip": 1,
                           "qa_today": "0", "voice_asr_today": -1, "voice_tts_today": True,
                           "theme": "x" * 257, "followSystem": None})
     service.fetch_usage.return_value = usage
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 200
     assert 'data-state="normal"' in response.text
     assert "nested-private" not in response.text
@@ -274,7 +293,7 @@ def test_malformed_optional_profile_fields_leave_quota_available(client, usage):
         assert '<td>—</td><td>—</td>' in row
 
 
-def test_dashboard_reads_both_sources_again_on_each_visit(client, usage, monkeypatch):
+async def test_dashboard_reads_both_sources_again_on_each_visit(client, usage, monkeypatch):
     http, service = client
     monkeypatch.setattr(dashboard, "get_upstream_token", lambda request, service: "example-override")
     updated = copy.deepcopy(usage)
@@ -282,7 +301,7 @@ def test_dashboard_reads_both_sources_again_on_each_visit(client, usage, monkeyp
     service.fetch_usage.side_effect = [usage, updated]
     service.fetch_profile.side_effect = [{"nickname": "FirstUser", "qa_today": 0},
                                         {"nickname": "SecondUser", "qa_today": 2}]
-    first, second = (http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2))
+    first, second = [await http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2)]
     assert "FirstUser" in first.text and "FirstUser" not in second.text
     assert "SecondUser" in second.text and ">12</div>" in second.text
     assert service.fetch_usage.await_args_list == service.fetch_profile.await_args_list == [call("example-override")] * 2
@@ -292,12 +311,12 @@ def test_dashboard_reads_both_sources_again_on_each_visit(client, usage, monkeyp
     assert "window.addEventListener('pageshow'" in second.text and "if (event.persisted) location.reload()" in second.text
 
 
-def test_account_and_usage_fail_independently(client, usage):
+async def test_account_and_usage_fail_independently(client, usage):
     http, service = client
     failure = APIError("Internal credential detail", status_code=503)
     service.fetch_profile.side_effect = [{"nickname": "LiveAccount"}, failure]
     service.fetch_usage.side_effect = [APIError("Quota unavailable", status_code=503), usage]
-    first, second = (http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2))
+    first, second = [await http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2)]
     assert first.status_code == 503 and "LiveAccount" in first.text
     assert 'data-state="unknown"' in first.text
     assert second.status_code == 200 and 'data-state="normal"' in second.text
@@ -305,7 +324,7 @@ def test_account_and_usage_fail_independently(client, usage):
     assert 'data-i18n="profileUnavailable" >' in second.text
 
 
-def test_safe_extended_telemetry_and_recursive_redaction(client, usage):
+async def test_safe_extended_telemetry_and_recursive_redaction(client, usage):
     http, service = client
     usage.update({"message": "Quota available", "period": {"start": "2026-05-01", "unit": "month"}})
     usage["data"]["plan"] = {"name": "Pro", "status": "active", "limits": [{"extra_requests": 16}]}
@@ -315,7 +334,7 @@ def test_safe_extended_telemetry_and_recursive_redaction(client, usage):
                       "message": "Bearer example-credential", "plan": "person@example.invalid"}],
     }
     service.fetch_usage.return_value = usage
-    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    page = (await http.get("/usage", headers={"Accept": "text/html"})).text
     preview = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))
     assert preview["period"] == usage["period"]
     assert preview["message"] == "Quota available"
@@ -325,13 +344,13 @@ def test_safe_extended_telemetry_and_recursive_redaction(client, usage):
     }
 
 
-def test_diagnostics_have_bounded_depth_and_size_and_profile_values_are_filtered(client, usage):
+async def test_diagnostics_have_bounded_depth_and_size_and_profile_values_are_filtered(client, usage):
     http, service = client
     usage["data"].update({"nickname": "reader@example.invalid", "period": "2026-05",
                           "nested": {"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}},
                           "samples": list(range(500))})
     service.fetch_profile.return_value = {"nickname": "Bearer fixture-credential", "role": "user@example.invalid"}
-    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    page = (await http.get("/usage", headers={"Accept": "text/html"})).text
     assert "example.invalid" not in page and "fixture-credential" not in page
     data = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))["data"]
     assert data["period"] == "2026-05" and "nickname" not in data
@@ -372,10 +391,10 @@ def test_profile_omits_malformed_dates(created_at):
     assert public_profile({"created_at": created_at}) == {}
 
 
-def test_public_health_is_only_process_liveness(client):
+async def test_public_health_is_only_process_liveness(client):
     http, service = client
     for path in ("/", "/health"):
-        response = http.get(path)
+        response = await http.get(path)
         assert response.status_code == 200
         assert response.json()["status"] == "ok"
         assert response.json()["check"] == "liveness"
@@ -386,12 +405,12 @@ def test_public_health_is_only_process_liveness(client):
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), "\ud800"])
 @pytest.mark.parametrize("accept", ["application/json", "text/html"])
-def test_malformed_extra_fields_cannot_cause_response_500(client, usage, value, accept):
+async def test_malformed_extra_fields_cannot_cause_response_500(client, usage, value, accept):
     http, service = client
     payload = copy.deepcopy(usage)
     payload["extra"] = value
     service.fetch_usage.return_value = payload
-    response = http.get("/usage", headers={"Accept": accept})
+    response = await http.get("/usage", headers={"Accept": accept})
     assert response.status_code == 502
     if accept == "text/html":
         assert 'data-state="unknown"' in response.text
@@ -401,12 +420,12 @@ def test_malformed_extra_fields_cannot_cause_response_500(client, usage, value, 
 
 @pytest.mark.parametrize("code", [0, "0", 200, "200", 10000, "10000", None])
 @pytest.mark.parametrize("accept", ["application/json", "text/html"])
-def test_usage_accepts_every_client_supported_success_code(client, usage, code, accept):
+async def test_usage_accepts_every_client_supported_success_code(client, usage, code, accept):
     http, service = client
     payload = copy.deepcopy(usage)
     payload["code"] = code
     service.fetch_usage.return_value = payload
-    response = http.get("/usage", headers={"Accept": accept})
+    response = await http.get("/usage", headers={"Accept": accept})
     assert response.status_code == 200
     if accept == "application/json":
         assert response.json() == payload
@@ -415,12 +434,12 @@ def test_usage_accepts_every_client_supported_success_code(client, usage, code, 
 
 
 @pytest.mark.parametrize("code", [False, True, 0.0, 200.0, "false", 401, "401"])
-def test_usage_rejects_non_success_codes_even_if_quota_fields_are_present(client, usage, code):
+async def test_usage_rejects_non_success_codes_even_if_quota_fields_are_present(client, usage, code):
     http, service = client
     payload = copy.deepcopy(usage)
     payload["code"] = code
     service.fetch_usage.return_value = payload
-    response = http.get("/usage", headers={"Accept": "text/html"})
+    response = await http.get("/usage", headers={"Accept": "text/html"})
     assert response.status_code == 502
     assert 'data-state="unknown"' in response.text
 

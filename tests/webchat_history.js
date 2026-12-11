@@ -100,8 +100,11 @@
       check(quotaText() === "额度暂不可用", "stale quota replaced latest result");
       quota = () => Response.json({data:{remaining:1, limit:3}});
 
-      const first = await send("initial question");
-      checkTurn(first, "initial question", null);
+      const suggestion = document.querySelector(".chip[data-q]");
+      suggestion.click();
+      await until(() => sessions.length === 1, "welcome suggestion did not send a question");
+      const first = sessions[0];
+      checkTurn(first, suggestion.dataset.q, null);
       write(first, "data:" + delta("old stream") + "\r\n\r\n");
       await tick();
       el("newChat").click();

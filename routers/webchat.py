@@ -52,7 +52,9 @@ def _chat_template() -> str:
                           ("chat_account_history", "chat-account-history.js"),
                           ("chat_conversations", "chat-conversations.js")):
         content = content.replace("{{" + key + "}}", (assets / filename).read_text(encoding="utf-8"))
-    return content
+    # Keep any literal HTML in a greeting inside the JSON script element.
+    catalog = (assets / "chat-welcomes.json").read_text(encoding="utf-8").replace("<", "\\u003c")
+    return content.replace("{{welcome_catalog}}", catalog)
 
 
 def render_chat_html(nonce: str, cfg: AppConfig) -> str:

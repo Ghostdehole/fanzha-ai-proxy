@@ -137,6 +137,15 @@
       transcript.resolve(Response.json({text: "测试转写"}));
       await until(() => draft.value === "原有草稿\n测试转写", "transcript overwrote active draft");
       assert(count(chat) === 0, "transcription sent the user's message");
+      assert(status.textContent === "转写已加入草稿，可编辑后发送。", "missing transcription confirmation");
+      const composer = draft.closest(".composer");
+      const radius = parseFloat(getComputedStyle(composer).borderTopLeftRadius);
+      const statusStyle = getComputedStyle(status);
+      const statusBox = status.getBoundingClientRect(), composerBox = composer.getBoundingClientRect();
+      const insetLeft = statusBox.left + parseFloat(statusStyle.paddingLeft) - composerBox.left;
+      const insetRight = composerBox.right - statusBox.right + parseFloat(statusStyle.paddingRight);
+      assert(radius > 0 && Math.abs(insetLeft - radius) < 1 && Math.abs(insetRight - radius) < 1,
+        "transcription status should align with both rounded corners of the composer");
 
       const fakeFile = new File(["fake"], "sample.wav", {type: "audio/wav"});
       const stale = deferred();

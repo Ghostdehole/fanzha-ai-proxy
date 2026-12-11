@@ -103,9 +103,9 @@
           <div class="section-heading"><h2 id="runtime-title" data-en="Runtime">运行状态</h2></div>
           <dl class="runtime-list">
             <div><dt data-en="Upstream credential">上游鉴权凭证</dt><dd data-i18n="{{token_status_key}}">{{token_status}}</dd></div>
-            <div><dt data-en="Supported endpoints">已挂载接口</dt><dd>Chat · Deep (xxhd) · English (en) · TTS · ASR</dd></div>
-            <div><dt data-en="Local proxy node">本地代理节点</dt><dd><code>127.0.0.1:{{port}}</code></dd></div>
-            <div><dt data-en="Proxy version">代理版本</dt><dd><code>fanzha-ai-proxy v4.3.0</code></dd></div>
+            <div><dt data-en="Supported endpoints">已挂载接口</dt><dd>{{capabilities}}</dd></div>
+            <div><dt data-en="Proxy listen address">代理监听地址</dt><dd><code>{{listen_address}}</code></dd></div>
+            <div><dt data-en="Proxy version">代理版本</dt><dd><code>{{proxy_version}}</code></dd></div>
           </dl>
           <details class="diagnostics"><summary data-en="Upstream diagnostics · filtered JSON">上游诊断 · 已筛选的 JSON</summary><pre><code>{{pretty_json}}</code></pre></details>
         </section>

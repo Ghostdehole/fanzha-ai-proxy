@@ -144,7 +144,7 @@ def _frame(data: str, event_name: str) -> Tuple[Optional[str], Optional[str]]:
 
 async def _lines(response, max_bytes: int) -> AsyncIterator[str]:
     """Bound the decoded response before buffering even one unterminated line."""
-    pending = b""
+    pending = bytearray()
     skip_lf = False
     first = True
     size = 0
@@ -159,21 +159,22 @@ async def _lines(response, max_bytes: int) -> AsyncIterator[str]:
         if skip_lf and chunk.startswith(b"\n"):
             chunk = chunk[1:]
         skip_lf = False
-        data = pending + chunk
         start = 0
-        for match in re.finditer(b"\r\n|\r|\n", data):
-            raw_line = data[start:match.start()]
+        # Scan each byte once even when an upstream line spans many chunks.
+        for match in re.finditer(b"\r\n|\r|\n", chunk):
+            pending.extend(chunk[start:match.start()])
             start = match.end()
             try:
-                line = raw_line.decode("utf-8")
+                line = pending.decode("utf-8")
             except UnicodeError:
                 raise upstream_error("Upstream SSE must be valid UTF-8.") from None
+            pending.clear()
             if first:
                 line = line.removeprefix("\ufeff")
                 first = False
             yield line
-        pending = data[start:]
-        skip_lf = data.endswith(b"\r")
+        pending.extend(chunk[start:])
+        skip_lf = chunk.endswith(b"\r")
     if pending:
         try:
             line = pending.decode("utf-8")

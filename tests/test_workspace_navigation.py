@@ -208,55 +208,94 @@ def test_composer_model_and_voice_controls_fit_together(workspace_pages):
         page.locator("#readSettings summary").click()
 
 
-def test_welcome_rotation_and_longest_title_on_small_screens(workspace_pages):
+WELCOME_CATALOG = webchat.TEMPLATE_PATH.with_name("chat-welcomes.json")
+
+
+def test_welcome_catalog_has_distinct_title_subtitle_pairs():
+    entries = json.loads(WELCOME_CATALOG.read_text(encoding="utf-8"))
+    assert len(entries) >= 256
+    assert all(isinstance(pair, list) and len(pair) == 2 and
+               all(isinstance(text, str) and text.strip() == text and text for text in pair)
+               for pair in entries)
+    titles, subtitles = zip(*entries)
+    assert len(set(titles)) == len(set(subtitles)) == len(entries)
+
+
+def draw_welcomes(page, count, *, check_layout=False):
+    # Exercise the new-chat button in the page without a browser round trip for each draw.
+    result = page.evaluate("""({count, checkLayout}) => {
+        const button = document.querySelector("#newChat");
+        const elements = [...document.querySelectorAll("#empty h1, #empty p")];
+        const pairs = [];
+        for (let i = 0; i < count; i++) {
+            button.click();
+            const pair = elements.map(element => element.textContent);
+            if (checkLayout) {
+                const bounds = document.querySelector("#empty").getBoundingClientRect();
+                const composerTop = document.querySelector(".composer").getBoundingClientRect().top;
+                for (const element of elements) {
+                    const range = document.createRange();
+                    range.selectNodeContents(element);
+                    for (const rect of range.getClientRects()) {
+                        if (rect.left < Math.max(0, bounds.left) - 1 ||
+                            rect.right > Math.min(innerWidth, bounds.right) + 1 || rect.bottom > composerTop)
+                            throw new Error("Welcome overflows at " + innerWidth + "px: " + pair.join(" / "));
+                    }
+                }
+            }
+            pairs.push(pair);
+        }
+        return pairs;
+    }""", {"count": count, "checkLayout": check_layout})
+    return [tuple(pair) for pair in result]
+
+
+def test_welcome_cycles_survive_refresh_and_fit_small_screens(workspace_pages):
     context, origin = workspace_pages
+    expected = {tuple(pair) for pair in json.loads(WELCOME_CATALOG.read_text(encoding="utf-8"))}
+    size = len(expected)
     page = context.new_page()
-    page.set_viewport_size({"width": 1440, "height": 844})
     page.emulate_media(reduced_motion="reduce")
     requests = []
     page.on("request", lambda request: requests.append(request.url))
     page.goto(origin + "/chat", wait_until="networkidle")
-    new_chat = page.locator("#newChat")
-    welcome = page.locator("#empty")
-
-    def greeting():
-        title, subtitle = welcome.evaluate("""node => [
-            node.querySelector("h1").innerText.trim(), node.querySelector("p").innerText.trim()
-        ]""")
-        assert title and subtitle
-        return title, subtitle
-
+    welcome = page.locator("#empty h1, #empty p")
     initial_requests = requests.copy()
-    first = [greeting()]
-    for _ in range(30):
-        new_chat.click()
-        first.append(greeting())
-    assert len(set(first)) == 31
+    first = [tuple(welcome.all_text_contents())] + draw_welcomes(page, 11)
     page.locator("#model").select_option("fanzha-ai-en-deep")
-    assert greeting() == first[-1]
-
-    longest = max(first, key=lambda pair: len(pair[0]))
-    second = []
-    for _ in range(31):
-        new_chat.click()
-        pair = greeting()
-        second.append(pair)
-        if pair == longest:
-            for width in (320, 390, 1440):
-                page.set_viewport_size({"width": width, "height": 844})
-                assert welcome.evaluate("""node => {
-                    const container = node.getBoundingClientRect();
-                    const composerTop = document.querySelector(".composer").getBoundingClientRect().top;
-                    return [...node.querySelectorAll("h1, p")].every(element => {
-                        const range = document.createRange();
-                        range.selectNodeContents(element);
-                        return [...range.getClientRects()].every(rect =>
-                            rect.left >= Math.max(0, container.left) - 1 &&
-                            rect.right <= Math.min(innerWidth, container.right) + 1 && rect.bottom <= composerTop);
-                    });
-                }"""), width
-    assert second[0] != first[-1]
-    assert set(second) == set(first)
+    assert tuple(welcome.all_text_contents()) == first[-1]
     assert requests == initial_requests
-    page.reload()
-    assert greeting() != second[-1]
+
+    page.reload(wait_until="networkidle")
+    initial_requests = requests.copy()
+    first.append(tuple(welcome.all_text_contents()))
+    first.extend(draw_welcomes(page, size - len(first)))
+    assert set(first) == expected
+    last = first[-1]
+    for width in (320, 390, 1440):
+        page.set_viewport_size({"width": width, "height": 844})
+        cycle = draw_welcomes(page, size, check_layout=True)
+        assert cycle[0] != last
+        assert set(cycle) == expected
+        last = cycle[-1]
+    assert requests == initial_requests
+
+
+def test_welcome_upgrades_old_progress_when_storage_is_read_only(workspace_pages):
+    context, origin = workspace_pages
+    context.add_init_script("""{
+        const key = "fanzha.welcome.v1";
+        localStorage.setItem(key, JSON.stringify({last: 0, bag: [1, 2]}));
+        const write = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(name, value) {
+            if (name === key) throw new DOMException("Unavailable", "QuotaExceededError");
+            return write.call(this, name, value);
+        };
+        Math.random = () => 0;
+    }""")
+    entries = json.loads(WELCOME_CATALOG.read_text(encoding="utf-8"))
+    page = context.new_page()
+    page.goto(origin + "/chat")
+    first = tuple(page.locator("#empty h1, #empty p").all_text_contents())
+    assert first != tuple(entries[0])
+    assert {first, *draw_welcomes(page, len(entries) - 1)} == {tuple(pair) for pair in entries}

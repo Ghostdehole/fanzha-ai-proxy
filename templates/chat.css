@@ -44,8 +44,8 @@ main { min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width
 .meta button,.compose-tool { gap:6px; padding:4px 8px; font-size:12px; border-radius:7px; color:var(--sub) }
 .meta button:hover,.compose-tool:hover,.chip:hover { color:var(--ink); background:var(--soft) }
 .meta button[aria-pressed="true"],.meta button[data-state="playing"] { color:var(--accent); background:var(--tint) }
-.composer-area { padding:10px clamp(18px,4vw,65px) max(17px,env(safe-area-inset-bottom)); background:var(--canvas) }
-.composer { container-type:inline-size; background:var(--paper); border:1px solid var(--line); border-radius:21px; padding:14px 14px 10px; box-shadow:0 2px 6px #29362e09,0 8px 24px #29362e07 }
+.composer-area { --composer-radius:21px; padding:10px clamp(18px,4vw,65px) max(17px,env(safe-area-inset-bottom)); background:var(--canvas) }
+.composer { container-type:inline-size; background:var(--paper); border:1px solid var(--line); border-radius:var(--composer-radius); padding:14px 14px 10px; box-shadow:0 2px 6px #29362e09,0 8px 24px #29362e07 }
 .composer:focus-within { border-color:color-mix(in srgb,var(--accent) 60%,var(--line)) }
 #input { width:100%; display:block; border:0; outline:0; resize:none; min-height:41px; max-height:160px; padding:2px 6px 7px; background:transparent; font-size:15px; line-height:1.6; scrollbar-width:thin }
 #input::placeholder { color:var(--sub) }
@@ -82,6 +82,7 @@ html[data-read-mode="off"] .read-reply { display:none }
 #voice-record[data-state="recording"] { color:var(--danger); background:var(--soft) }
 #voice-record[data-state="transcribing"] { color:var(--accent); background:var(--tint) }
 #voice-status:not(:empty),#err:not([hidden]) { margin-bottom:6px; font-size:13px; color:var(--sub) }
+#voice-status[data-kind="info"]:not(:empty) { box-sizing:border-box; padding-inline:var(--composer-radius) }
 #voice-status[data-kind="error"],#err:not([hidden]) { color:var(--danger) }
 .deep-note { margin-top:6px; margin-bottom:0; text-align:center; text-wrap:balance }
 .welcome { text-align:center; margin:auto }

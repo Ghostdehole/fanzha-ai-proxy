@@ -1,7 +1,8 @@
 """Self-check the configured local proxy with a streaming chat request.
 
 Run python test_chat.py ["question"] [--token UPSTREAM_ACCESS_TOKEN].
-By default the running proxy manages its own upstream credentials.
+By default the running proxy manages its own upstream credentials. This check
+uses the deep model and consumes two upstream questions when completed.
 """
 import argparse
 import json
@@ -31,18 +32,34 @@ def check(client, question, proxy_key, upstream_token):
         "stream": True,
     }) as response:
         response.raise_for_status()
+        received_text = False
         for line in response.iter_lines():
             if not line.startswith("data:"):
                 continue
             payload = line[5:].strip()
             if payload == "[DONE]":
+                if not received_text:
+                    raise ValueError("Chat stream finished without any reply text.")
                 print()
                 return
             event = json.loads(payload)
+            if not isinstance(event, dict):
+                raise ValueError("Invalid chat stream event.")
             if "error" in event:
                 raise ValueError("Chat returned a stream error.")
-            for choice in event["choices"]:
-                print(choice["delta"].get("content") or "", end="", flush=True)
+            choices = event.get("choices")
+            if not isinstance(choices, list):
+                raise ValueError("Invalid chat stream choices.")
+            for choice in choices:
+                delta = choice.get("delta") if isinstance(choice, dict) else None
+                if not isinstance(delta, dict):
+                    raise ValueError("Invalid chat stream delta.")
+                content = delta.get("content")
+                if content is not None:
+                    if not isinstance(content, str):
+                        raise ValueError("Invalid chat stream content.")
+                    received_text = received_text or bool(content.strip())
+                    print(content, end="", flush=True)
         raise ValueError("Chat stream ended before [DONE].")
 
 

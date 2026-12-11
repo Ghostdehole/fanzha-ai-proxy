@@ -10,13 +10,14 @@
   ];
   const calls = [], deletes = [], pending = {};
   const failDelete = new Set(), retainDelete = new Set();
-  let scope = "account-a", listFailure = false, delayNextPage = false, delayDetail = false, sent;
+  let scope = "account-a", listFailure = false, delayNextPage = false, delayDetail = false, malformedList = false, sent;
   const json = value => Response.json(value);
   window.fetch = async (url, options) => {
     calls.push(url);
     if (url === "/usage") return json({data:{limit:20,remaining:3}});
     if (url === "/chat/history?page=1") {
       if (listFailure) return new Response(null,{status:503});
+      if (malformedList) return json({scope,items:null,next_page:null});
       return json({scope,items:items.slice(0,2),next_page:items.length > 2 ? 2 : null});
     }
     if (url === "/chat/history?page=2") {
@@ -133,6 +134,24 @@
       listFailure = false;
       el("refreshHistory").click();
       await waitFor(() => list().length === 3, "failed request did not recover");
+      click("id-0");
+      await waitFor(() => el("log").textContent.includes("account question"), "account transcript not loaded");
+      scope = "account-b"; malformedList = true;
+      el("refreshHistory").click();
+      await waitFor(() => el("accountStatus").textContent.includes("失败"), "malformed account list was accepted");
+      check(!list().length && !el("log").textContent.includes("account question"),
+        "a malformed first page for another account kept the previous account's data");
+      scope = "account-a"; malformedList = false;
+      el("refreshHistory").click();
+      await waitFor(() => list().length === 3, "original account list was not restored");
+
+      delayNextPage = true; pending.page = null;
+      el("refreshHistory").click();
+      await waitFor(() => pending.page, "last page was not requested");
+      pending.page(json({scope,items:items.slice(0,2),next_page:null}));
+      await waitFor(() => el("accountStatus").textContent.includes("未加载完整"), "repeated last page claimed a complete list");
+      check(entry("id-2"), "a repeated last page discarded previously known history");
+      delayNextPage = false;
 
       // Identically titled conversations must remain distinct all the way to DELETE.
       items.push({id:"id-3",title:"Beta",updated_at:"2026-11-05"});

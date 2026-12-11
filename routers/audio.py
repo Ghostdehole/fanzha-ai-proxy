@@ -107,6 +107,10 @@ async def text_to_speech(request: Request):
             raise _invalid("'input' must be a nonempty string.", "input")
         if len(input_text) > service.cfg.max_tts_chars:
             raise _invalid(f"'input' exceeds the {service.cfg.max_tts_chars}-character limit.", "input")
+        try:
+            input_text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _invalid("'input' must contain valid Unicode text.", "input") from None
         _string_choice(payload.get("model", "tts-1"), {"tts-1", "tts-1-hd"}, "model")
         _string_choice(payload.get("response_format", "wav"), {"wav"}, "response_format")
         speed = payload.get("speed", 1)

@@ -1,10 +1,10 @@
 @echo off
-setlocal
-cd /d "%~dp0"
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
 
 set "PY=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY%" (
-    echo [ERROR] .venv not found in %~dp0
+    echo [ERROR] .venv not found in the project folder.
     echo Run: python -m venv .venv
     echo      .venv\Scripts\python.exe -m pip install -r requirements.txt
     pause

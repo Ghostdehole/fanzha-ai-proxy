@@ -10,10 +10,12 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.routing import NoMatchFound
 
 from account_display import PROFILE_FIELDS, public_profile
+from adapter import CHAT_MODELS
 from auth import get_upstream_token
 from config import config, logger
 from errors import APIError
@@ -163,9 +165,27 @@ def _diagnostic_extras(source: dict, excluded: set, budget: list) -> dict:
     return fields(source, excluded, 0, "")
 
 
+def _mounted_capabilities(app: Optional[FastAPI]) -> str:
+    labels = []
+    if app is not None:
+        for name, label in (("chat_completions", "Chat"), ("text_to_speech", "TTS"), ("transcribe_audio", "ASR")):
+            try:
+                app.url_path_for(name)
+            except NoMatchFound:
+                continue
+            labels.append(label)
+            if name == "chat_completions":
+                if any(deep for deep, _ in CHAT_MODELS.values()):
+                    labels.append("Deep (xxhd)")
+                if any(english for _, english in CHAT_MODELS.values()):
+                    labels.append("English (en)")
+    return " · ".join(labels) or "—"
+
+
 def render_dashboard_html(
     raw_json: Dict[str, Any], token: Optional[str], *, error: Optional[str] = None,
     nonce: str = "", port: Optional[int] = None, account: Optional[Dict[str, Any]] = None,
+    host: Optional[str] = None, app: Optional[FastAPI] = None,
 ) -> str:
     """Render telemetry without putting untrusted text into executable contexts.
 
@@ -206,6 +226,9 @@ def render_dashboard_html(
     current_profile = public_profile(account)
     daily_counts = {key: _display_number(current_profile.get(key, profile.get(key)))
                     for key in ("qa_today", "voice_asr_today", "voice_tts_today")}
+    listen_host = config.host if host is None else host
+    if ":" in listen_host:
+        listen_host = "[" + listen_host.strip("[]") + "]"
     values = {
         "today_questions": daily_counts["qa_today"],
         "today_asr": daily_counts["voice_asr_today"],
@@ -223,7 +246,9 @@ def render_dashboard_html(
         "token_status_key": "credentialConfigured" if token else "credentialMissing",
         "token_status": "Configured" if token else "Not configured",
         "pretty_json": json.dumps(preview, indent=2, ensure_ascii=False, allow_nan=False),
-        "port": str(config.port if port is None else port),
+        "listen_address": f"{listen_host}:{config.port if port is None else port}",
+        "proxy_version": f"fanzha-ai-proxy v{app.version}" if app is not None else "—",
+        "capabilities": _mounted_capabilities(app),
         "state": state,
         "status_key": {"normal": "statusNormal", "banned": "statusBanned", "exceeded": "statusExceeded", "unknown": "statusUnknown"}[state],
         "status_text": {"normal": "Quota available", "banned": "Banned", "exceeded": "Exceeded", "unknown": "Unavailable"}[state],
@@ -368,8 +393,9 @@ async def check_usage(request: Request):
         # None means server-managed credentials, not a missing credential.
         active_token = token if token is not None else getattr(service, "access_token", "")
         error_message = raw_res["error"]["message"] if error else None
-        port = getattr(getattr(service, "cfg", None), "port", config.port)
-        content = render_dashboard_html(raw_res, active_token, error=error_message, nonce=nonce, port=port, account=account)
+        cfg = getattr(service, "cfg", config)
+        content = render_dashboard_html(raw_res, active_token, error=error_message, nonce=nonce, account=account,
+                                        host=cfg.host, port=cfg.port, app=request.app)
         headers = dict(getattr(error, "headers", None) or {})
         headers.update(_response_headers(nonce))
         return HTMLResponse(content=content, status_code=status_code, headers=headers)

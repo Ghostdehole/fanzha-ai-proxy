@@ -155,6 +155,15 @@ def test_tts_limit_uses_service_configuration(endpoint):
     assert not service.calls
 
 
+def test_tts_rejects_unpaired_surrogate_before_calling_upstream(endpoint):
+    service, post = endpoint
+    response = post("/v1/audio/speech", content=b'{"input":"\\ud800"}',
+                    headers={"Content-Type": "application/json"})
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "input"
+    assert not service.calls
+
+
 @pytest.mark.parametrize("voice,expected", [(None, "mandarin"), ("shanghainese", "shanghainese"), ("Mandarin", "mandarin"), ("alloy", "mandarin")])
 def test_tts_retains_wav_defaults_and_explicit_aliases(endpoint, voice, expected):
     service, post = endpoint

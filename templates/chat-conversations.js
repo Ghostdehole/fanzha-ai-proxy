@@ -11,63 +11,34 @@
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let active, request = null, errorTimer;
   let quotaRequest = null, leavingPage = false;
-  const welcomes = [
-    ["有什么想核实的？", "贴一条可疑消息，或说说你遇到的情况。"],
-    ["那通电话，哪里不对劲？", "从对方自称是谁、让你做什么说起。"],
-    ["先替这条链接把把关", "说说链接从哪里来。核实之前，可以先不点开。"],
-    ["这个“客服”说了什么？", "是要帮你退款，还是让你先付一笔钱？"],
-    ["有人催你马上转账？", "把对方催促你的那句话贴过来，我们一起看看。"],
-    ["这份兼职靠谱吗？", "聊聊工作内容、结算方式，还有对方要你先做的事。"],
-    ["这笔退款要怎么拿？", "说说卖家让你在哪里操作，有没有要求离开购物平台。"],
-    ["熟人借钱，也能多问一句", "对方是用平常的号码联系你的吗？"],
-    ["中奖消息从哪儿来？", "说说奖品是什么，以及领奖之前对方提出了什么条件。"],
-    ["包裹没到，理赔先到了？", "对方提到了哪个订单，又让你如何领取赔款？"],
-    ["这段聊天值得再看一眼", "挑出最让你犹豫的一句，从那里聊起。"],
-    ["“保证收益”，怎么算的？", "说说对方承诺的回报，以及钱要转到哪里。"],
-    ["刚刚是谁在催你？", "是陌生来电、群里的管理员，还是突然私聊的熟人？"],
-    ["对方为什么要共享屏幕？", "讲讲对方给的理由和当时让你打开的应用。"],
-    ["从一条短信开始", "隐去姓名和号码，留下你想核实的那段话。"],
-    ["这份录取通知可信吗？", "对方让你怎样报到，有没有另外收取费用？"],
-    ["付款前，还有哪里没弄清？", "把交易经过说一遍，尤其是临时改变的步骤。"],
-    ["“换个地方聊”是为什么？", "说说你们原本在哪个平台，对方又让你去哪里。"],
-    ["遇到了像真的假消息？", "把让你觉得可信和让你起疑的地方各说一个。"],
-    ["票还没买到，就要交押金？", "是抢票、转票还是退票？我们从交易方式看起。"],
-    ["这条通知真的来自学校？", "说说通知发布在哪里、由谁发出，以及收款方式。"],
-    ["贷款怎么还要先交钱？", "对方把这笔钱叫作什么，又承诺什么时候退还？"],
-    ["有人说你的账号出问题了？", "说说你先收到的是平台内提醒，还是站外消息。"],
-    ["给家人讲清一个骗局", "把他们收到的说法告诉我，我们一起想想怎么解释。"],
-    ["这笔游戏交易怎么走？", "是买装备、卖账号，还是有人让你交解冻费？"],
-    ["交押金之前，聊聊这套房", "你见过房子和出租人了吗？对方希望怎么收款？"],
-    ["先听听事情的经过", "从第一次联系说起，中间让你改变主意的那一步也很重要。"],
-    ["这个二维码用来做什么？", "说说它贴在哪里，或是谁把它发给你的。"],
-    ["有人让你替他保密？", "对方不希望你告诉谁，又是怎么解释的？"],
-    ["想练练识别诈骗的眼力？", "挑一个你常遇到的场景，我们可以从一个例子开始。"],
-    ["那句“只差最后一步”", "说说前面已经做了什么，以及对方接下来还要什么。"]
-  ];
-  let welcomeOrder;
+  const welcomes = JSON.parse(byId("welcomeCatalog").textContent);
+  const welcomeIndices = welcomes.map((_, index) => index);
+  const freshCycle = "0".repeat(welcomes.length);
+  const welcomeKey = "fanzha.welcome.v1";
+  let welcomeOrder = {}, canSaveWelcome = true;
 
   function nextWelcome() {
-    // Only numeric positions are stored. They keep the cycle intact across visits.
-    const key = "fanzha.welcome.v1";
-    try {
-      const saved = localStorage.getItem(key);
-      if (saved && saved.length <= 256) welcomeOrder = JSON.parse(saved) || welcomeOrder;
-    } catch {}
-    const valid = n => Number.isInteger(n) && n >= 0 && n < welcomes.length;
-    let bag = welcomeOrder?.bag;
-    if (!Array.isArray(bag) || !bag.length || bag.length > welcomes.length ||
-        !bag.every(valid) || new Set(bag).size !== bag.length) {
-      bag = welcomes.map((_, index) => index);
-      for (let i = bag.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [bag[i], bag[j]] = [bag[j], bag[i]];
-      }
-      const end = bag.length - 1;
-      if (bag[end] === welcomeOrder?.last) [bag[0], bag[end]] = [bag[end], bag[0]];
+    if (canSaveWelcome) {
+      try {
+        const saved = localStorage.getItem(welcomeKey);
+        if (saved && saved.length <= welcomes.length + 64) welcomeOrder = JSON.parse(saved) || {};
+      } catch { /* Keep the current page's progress if storage is unavailable. */ }
     }
-    const last = bag.pop();
-    welcomeOrder = {last, bag};
-    try { localStorage.setItem(key, JSON.stringify(welcomeOrder)); } catch {}
+    // One character per welcome records which pairs have appeared in this cycle.
+    let used = welcomeOrder.used;
+    let available = typeof used === "string" && used.length === welcomes.length && /^[01]+$/.test(used)
+      ? welcomeIndices.filter(index => used[index] === "0") : [];
+    if (!available.length) {
+      used = freshCycle;
+      // A pre-upgrade record also has a last index, so keep the boundary distinct.
+      available = welcomeIndices.filter(index => index !== welcomeOrder.last || welcomes.length === 1);
+    }
+    const last = available[Math.floor(Math.random() * available.length)];
+    welcomeOrder = {last, used: used.slice(0, last) + "1" + used.slice(last + 1)};
+    if (canSaveWelcome) {
+      try { localStorage.setItem(welcomeKey, JSON.stringify(welcomeOrder)); }
+      catch { canSaveWelcome = false; }
+    }
     const [heading, subtitle] = welcomes[last];
     empty.querySelector("h1").textContent = heading;
     empty.querySelector("p").textContent = subtitle;
@@ -538,6 +509,9 @@
     }
   });
   sendButton.addEventListener("click", () => send());
+  document.querySelectorAll(".chip[data-q]").forEach(button => {
+    button.addEventListener("click", () => send(button.dataset.q));
+  });
   stopButton.addEventListener("click", () => stopRequest());
   byId("newChat").addEventListener("click", () => { activate(newThread(active.model)); input.focus(); });
   model.addEventListener("change", () => {
