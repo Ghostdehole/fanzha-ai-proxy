@@ -1,0 +1,36 @@
+.history-pane { flex:1; min-height:0; margin-top:14px; padding-bottom:10px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
+.history-tools { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:3px; min-height:35px; padding:2px 4px; background:var(--rail); color:var(--rail-sub) }
+.history-tools h2 { margin:0; font-size:13px; font-weight:650 }
+#accountCount { margin-right:auto; padding:0 3px; color:var(--rail-sub); font-size:11px; font-variant-numeric:tabular-nums }
+.history-tools button,.history-selection button,.history-menu button { padding:4px 6px; color:var(--accent); font-size:12px; border-radius:6px }
+.history-tools button:hover,.history-tools button[aria-pressed="true"] { background:var(--rail-selected) }
+.history-selection { position:sticky; top:35px; z-index:1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px; padding:4px; background:var(--rail); font-size:12px }
+.history-selection label,.history-entry { display:flex; align-items:center; gap:3px }
+.history-selection input,.history-entry input { width:16px; height:16px; margin:3px; flex:none; accent-color:var(--accent) }
+.history-entry { display:grid; grid-template-columns:minmax(0,1fr) 28px; border-radius:8px }
+.history-entry:has(input) { grid-template-columns:24px minmax(0,1fr) }
+.history-entry:has(input:checked) { background:var(--rail-selected) }
+.history-entry .history-item { min-width:0; min-height:33px }
+.history-more { width:27px; height:30px; border-radius:7px; color:var(--rail-sub); font-size:18px; line-height:1 }
+.history-more:is(:hover,[aria-expanded="true"]) { color:var(--ink); background:var(--rail-selected) }
+.history-menu { grid-column:1 / -1; justify-self:end; margin:1px 2px 4px; padding:3px; background:var(--paper); border:1px solid var(--line); border-radius:8px; box-shadow:0 3px 10px #16241c14 }
+.history-menu button { padding:5px 13px }
+.history-pane .danger-action { color:var(--danger) }
+.history-pane .danger-action:hover { background:color-mix(in srgb,var(--danger) 10%,transparent) }
+#accountStatus,#deleteStatus,.account-empty { padding:0 6px; color:var(--sub); font-size:12px }
+#accountStatus:empty,#deleteStatus:empty { display:none }
+#accountList [aria-busy="true"] { opacity:.65 }
+.account-empty { text-align:center }
+#deleteDialog { width:min(380px,calc(100vw - 32px)); max-height:80dvh; padding:20px; border:1px solid var(--line); border-radius:16px; background:var(--paper); color:var(--ink); box-shadow:0 14px 56px #13251c30 }
+#deleteDialog::backdrop { background:#10191566 }
+#deleteDialog h2 { margin:0; font-size:20px }
+#deleteDialog p { margin:8px 0; color:var(--sub); font-size:14px }
+#deleteNames { padding:6px 10px; max-height:25dvh; overflow:auto; list-style:none; border-radius:8px; background:var(--soft); font-size:13px; overflow-wrap:anywhere }
+#deleteNames li + li { margin-top:4px }
+.dialog-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
+.dialog-actions button { padding:6px 11px; border:1px solid var(--line); border-radius:8px; font-size:14px }
+.dialog-actions .danger-action { color:var(--paper); background:var(--danger); border-color:transparent }
+@media (pointer:coarse) { .history-entry { grid-template-columns:minmax(0,1fr) 40px } .history-more,.history-entry .history-item { min-width:40px; min-height:40px } }
+@media (prefers-reduced-motion:no-preference) {
+  #deleteDialog[open],.history-menu:not([hidden]),.history-selection:not([hidden]) { animation:surface-arrive var(--motion-fast) var(--motion-ease) }
+}

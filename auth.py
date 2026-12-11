@@ -53,3 +53,15 @@ def get_upstream_token(request: Request, service) -> Optional[str]:
     if any(ord(c) < 32 or ord(c) > 126 for c in token):
         raise APIError("Invalid upstream credential format.", 400, "invalid_request_error")
     return token
+
+
+def get_account_token(request: Request) -> Optional[str]:
+    service = request.app.state.service
+    token = get_upstream_token(request, service)
+    origin = request.headers.get("origin")
+    if ((origin and origin != str(request.url.replace(path="", query="", fragment="")).rstrip("/"))
+            or request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}):
+        raise APIError("Conversation history is available only to its own web origin.", 403, "permission_error")
+    if token is None and not (request.client and is_loopback(request.client.host) and is_loopback(request.url.hostname or "")):
+        raise APIError("Remote history requests require an explicit upstream credential.", 403, "permission_error")
+    return token

@@ -1,0 +1,80 @@
+:root {
+  color-scheme:light;
+  --canvas:#fdfcf9; --paper:#fff; --ink:#242a27; --sub:#626c67; --line:#dcdfd8; --soft:#f1f2ed;
+  --accent:#176958; --tint:#e5f0e9; --accent-ink:#fff; --danger:#a13d40;
+  --rail:#f1f1eb; --rail-ink:#29332d; --rail-sub:#637067; --rail-selected:#e0e7de;
+  --brand-light:#174f43; --brand-ink:#f5faf7;
+}
+:root[data-theme="dark"] {
+  color-scheme:dark;
+  --canvas:#1b1f1d; --paper:#232825; --ink:#e9ece7; --sub:#abb5ac; --line:#3b443e; --soft:#2d342f;
+  --accent:#a4d9bd; --tint:#2e4337; --accent-ink:#182c22; --danger:#ffadb1;
+  --rail:#171b18; --rail-ink:#ecf0e9; --rail-sub:#a8b4a9; --rail-selected:#303a32;
+  --brand-light:#bbdcc6; --brand-ink:#1a3429;
+}
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+html,body { margin:0; height:100% }
+body { background:var(--canvas); color:var(--ink); font:15px/1.6 "Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif; -webkit-font-smoothing:antialiased }
+button,select,textarea,input { font:inherit; color:inherit }
+button,select { cursor:pointer }
+button { display:inline-flex; align-items:center; justify-content:center; border:0; background:none; padding:0 }
+button:disabled { cursor:default; opacity:.46 }
+:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
+button,select { -webkit-tap-highlight-color:transparent }
+svg { width:19px; height:19px; flex:none; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
+.icon-bank { position:absolute; width:0; height:0; overflow:hidden }
+.workspace { display:grid; height:100%; height:100dvh; grid-template-columns:clamp(214px,18vw,258px) minmax(0,1fr) }
+.rail { display:flex; flex-direction:column; min-height:0; padding:24px 14px 17px; color:var(--rail-ink); background:var(--rail); border-right:1px solid var(--line); z-index:4 }
+.brand { display:flex; align-items:center; gap:10px; padding:0 8px; font-size:20px; font-weight:680; letter-spacing:-.01em; line-height:1.25 }
+.brand-mark { width:31px; height:32px; display:grid; place-items:center; background:var(--brand-light); color:var(--brand-ink); border-radius:10px }
+.brand-mark svg { width:21px; height:21px; stroke-width:1.85 }
+.rail-actions { display:grid; gap:2px; border-top:1px solid var(--line); padding-top:10px }
+.rail-actions button,.rail-actions a { display:flex; align-items:center; justify-content:flex-start; gap:11px; height:38px; padding:0 10px; color:var(--rail-sub); font-size:13px; border-radius:7px; text-decoration:none }
+.rail-actions button:hover,.rail-actions a:hover { background:var(--rail-selected); color:var(--rail-ink) }
+.theme-control { display:flex; align-items:center; gap:11px; min-height:40px; padding:0 10px; color:var(--rail-sub); border-radius:8px; font-size:13px }
+.theme-control select { margin-left:auto; min-width:0; max-width:65%; height:32px; padding:0 5px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink); font-size:13px }
+.theme-control:focus-within,.theme-control:hover { background:var(--rail-selected); color:var(--rail-ink) }
+.icon-button { width:34px; height:34px; border-radius:8px; color:var(--sub); flex:none }
+.icon-button:hover { background:var(--soft); color:var(--ink) }
+@media (prefers-reduced-motion:no-preference) {
+  :root { --motion-fast:130ms; --motion-panel:220ms; --motion-ease:cubic-bezier(.2,.75,.25,1) }
+  :where(button, a, summary, select, input, textarea) {
+    transition:background-color var(--motion-fast),color var(--motion-fast),border-color var(--motion-fast),
+      outline-offset var(--motion-fast),box-shadow var(--motion-fast),opacity var(--motion-fast),transform var(--motion-fast) var(--motion-ease);
+  }
+  :where(button:not(:disabled), a, summary):active:not(.scrim,.usage-scrim) { transform:scale(.97) }
+  :where(body,.workspace,.rail,.composer-area,.usage-bar,.activity-grid,.table-shell,.runtime-list,.diagnostics,.restriction-panel) {
+    transition:background-color var(--motion-panel),color var(--motion-panel),border-color var(--motion-panel);
+  }
+  :where(button, a, summary):focus-visible { outline-offset:4px }
+  @keyframes surface-arrive { from { opacity:0; transform:translateY(5px) } to { opacity:1; transform:none } }
+  @keyframes state-reveal { from { opacity:.35 } to { opacity:1 } }
+  @keyframes control-turn { to { transform:rotate(1turn) } }
+  @supports selector(details::details-content) {
+    :is(.read-settings,.diagnostics)::details-content {
+      opacity:0; transition:opacity var(--motion-fast),content-visibility var(--motion-fast) allow-discrete;
+    }
+    :is(.read-settings,.diagnostics)[open]::details-content { opacity:1 }
+  }
+}
+@media (max-width:760px) and (prefers-reduced-motion:no-preference) {
+  .rail {
+    transition:transform var(--motion-panel) var(--motion-ease),visibility 0s var(--motion-panel),
+      background-color var(--motion-panel),color var(--motion-panel);
+  }
+  .rail-open .rail,.usage-nav-open .rail { transition-delay:0s }
+  /* Keep the backdrop drawable during exit while the drawer is already inert. */
+  .workspace > :is(.scrim,.usage-scrim)[hidden] {
+    display:block!important; position:fixed; inset:0; visibility:hidden; opacity:0; pointer-events:none;
+  }
+  .scrim[hidden] { z-index:3; background:#141d1760 }
+  .usage-scrim[hidden] { z-index:4; background:#101e1c66 }
+  .scrim,.usage-scrim {
+    transition:opacity var(--motion-panel) var(--motion-ease),visibility 0s var(--motion-panel);
+  }
+  .scrim:not([hidden]),.usage-scrim:not([hidden]) { opacity:1; transition-delay:0s }
+}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after { transition:none!important; animation:none!important; scroll-behavior:auto!important }
+}

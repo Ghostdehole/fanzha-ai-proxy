@@ -1,523 +1,237 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Quota and Telemetry Dashboard</title>
-    <style nonce="{{nonce}}">
-        :root {
-            --bg-page: #f3f4f6;
-            --bg-card: #ffffff;
-            --bg-subtle: #f9fafb;
-            --border: #e5e7eb;
-            --text-main: #111827;
-            --text-sub: #4b5563;
-            --text-muted: #9ca3af;
-            --code-bg: #f3f4f6;
-            --code-text: #1f2937;
-            --bar-bg: #e5e7eb;
-            --accent: #2563eb;
-            --danger: #dc2626;
-            --success: #16a34a;
-        }
-
-        [data-theme="dark"] {
-            --bg-page: #0b0f19;
-            --bg-card: #111827;
-            --bg-subtle: #1f2937;
-            --border: #374151;
-            --text-main: #f9fafb;
-            --text-sub: #9ca3af;
-            --text-muted: #6b7280;
-            --code-bg: #090d16;
-            --code-text: #d1d5db;
-            --bar-bg: #374151;
-            --accent: #3b82f6;
-            --danger: #ef4444;
-            --success: #10b981;
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-        }
-
-        body {
-            background-color: var(--bg-page);
-            color: var(--text-main);
-            min-height: 100vh;
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            padding: 24px;
-        }
-
-        .dashboard-container {
-            width: 100%;
-            max-width: 900px;
-            background: var(--bg-card);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-            overflow: hidden;
-        }
-
-        .header {
-            padding: 24px 32px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 16px;
-        }
-
-        .header-title {
-            font-size: 1.25rem;
-            font-weight: 700;
-            letter-spacing: -0.02em;
-        }
-
-        .header-subtitle {
-            font-size: 0.85rem;
-            color: var(--text-sub);
-            margin-top: 4px;
-        }
-
-        .header-controls {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-
-        .control-btn {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            color: var(--text-main);
-            padding: 6px 14px;
-            border-radius: 8px;
-            font-size: 0.8rem;
-            font-weight: 600;
-            cursor: pointer;
-            text-decoration: none;
-            display: inline-flex;
-            align-items: center;
-            font-family: inherit;
-        }
-
-        .control-btn:hover {
-            border-color: var(--accent);
-            color: var(--accent);
-        }
-
-        .badge {
-            padding: 6px 12px;
-            border-radius: 9999px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            border: 1px solid transparent;
-        }
-
-        .content {
-            padding: 32px;
-        }
-
-        .metrics-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-            gap: 16px;
-            margin-bottom: 28px;
-        }
-
-        .metric-card {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px 24px;
-        }
-
-        .metric-label {
-            font-size: 0.75rem;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: var(--text-sub);
-            margin-bottom: 8px;
-        }
-
-        .metric-value {
-            font-size: 2rem;
-            font-weight: 800;
-            line-height: 1.1;
-        }
-
-        .metric-subtext {
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            margin-top: 6px;
-        }
-
-        .progress-section {
-            background: var(--bg-subtle);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 20px 24px;
-            margin-bottom: 28px;
-        }
-
-        .progress-header {
-            display: flex;
-            justify-content: space-between;
-            margin-bottom: 10px;
-            font-size: 0.85rem;
-            font-weight: 600;
-        }
-
-        .progress-bar {
-            display: block;
-            width: 100%;
-            height: 8px;
-            appearance: none;
-            border: 0;
-            border-radius: 9999px;
-            overflow: hidden;
-            background: var(--bar-bg);
-            accent-color: var(--accent);
-        }
-
-        .progress-bar::-webkit-progress-bar { background: var(--bar-bg); }
-        .progress-bar::-webkit-progress-value { background: var(--accent); }
-        .progress-bar::-moz-progress-bar { background: var(--accent); }
-
-        .error-banner {
-            border: 1px solid var(--danger);
-            background: var(--bg-subtle);
-            border-radius: 8px;
-            padding: 16px;
-            margin-bottom: 24px;
-            overflow-wrap: anywhere;
-        }
-
-        .error-banner p { margin-top: 8px; color: var(--text-sub); }
-
-        .info-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 0.85rem;
-            margin-bottom: 28px;
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            overflow: hidden;
-        }
-
-        .info-table th, .info-table td {
-            padding: 12px 16px;
-            text-align: left;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .info-table th {
-            background: var(--bg-subtle);
-            color: var(--text-sub);
-            font-weight: 600;
-        }
-
-        .info-table td {
-            background: var(--bg-card);
-        }
-
-        .info-table tr:last-child td {
-            border-bottom: none;
-        }
-
-        .raw-title {
-            font-size: 0.8rem;
-            font-weight: 700;
-            color: var(--text-sub);
-            margin-bottom: 8px;
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-        }
-
-        pre {
-            background: var(--code-bg);
-            color: var(--code-text);
-            padding: 16px;
-            border-radius: 8px;
-            border: 1px solid var(--border);
-            overflow-x: auto;
-            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-            font-size: 0.8rem;
-            line-height: 1.45;
-        }
-
-        .footer {
-            padding: 14px 32px;
-            background: var(--bg-subtle);
-            border-top: 1px solid var(--border);
-            display: flex;
-            justify-content: space-between;
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>用量与账户 · 反诈 AI</title>
+<script nonce="{{nonce}}">{{workspace_theme}}</script>
+<style nonce="{{nonce}}">{{dashboard_css}}</style>
 </head>
 <body>
-    <div class="dashboard-container">
-        <div class="header">
-            <div>
-                <div class="header-title" data-i18n="title">Quota and Telemetry Dashboard</div>
-                <div class="header-subtitle" data-i18n="subtitle">Upstream Account Quota and Restriction Status</div>
-            </div>
-            <div class="header-controls">
-                <a class="control-btn" href="/chat" data-i18n="chatBtn">Chat</a>
-                <button id="refresh-btn" class="control-btn" data-i18n="refreshBtn">Refresh</button>
-                <button id="theme-btn" class="control-btn">Theme: Auto</button>
-                <button id="lang-btn" class="control-btn">Language: Auto</button>
-                <span id="status-badge" class="badge" data-i18n="{{status_key}}" data-state="{{state}}">{{status_text}}</span>
-            </div>
-        </div>
-
-        <div class="content">
-            <div id="error-banner" class="error-banner" role="alert" {{error_hidden}}>
-                <strong data-i18n="errorTitle">Quota status unavailable</strong>
-                <p>{{error}}</p>
-            </div>
-            <div class="metrics-grid">
-                <div class="metric-card">
-                    <div class="metric-label" data-i18n="metricRemaining">Remaining Requests</div>
-                    <div id="metric-remaining-val" class="metric-value">{{remaining}}</div>
-                    <div class="metric-subtext" data-i18n="metricRemainingSub">Queries left for current cycle</div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-label" data-i18n="metricUsed">Used Requests</div>
-                    <div class="metric-value">{{used}}</div>
-                    <div class="metric-subtext" data-i18n="metricUsedSub">Total queries consumed</div>
-                </div>
-                <div class="metric-card">
-                    <div class="metric-label" data-i18n="metricLimit">Cycle Limit</div>
-                    <div class="metric-value">{{limit}}</div>
-                    <div class="metric-subtext" data-i18n="metricLimitSub">Max allowable queries</div>
-                </div>
-            </div>
-
-            <div class="progress-section">
-                <div class="progress-header">
-                    <span data-i18n="progressTitle">Quota Consumption</span>
-                    <span>{{percentage_label}} ({{used}} / {{limit}})</span>
-                </div>
-                <progress class="progress-bar" max="100" value="{{percentage}}" aria-label="Quota consumption">{{percentage_label}}</progress>
-            </div>
-
-            <table class="info-table">
-                <thead>
-                    <tr>
-                        <th data-i18n="colParam">Parameter</th>
-                        <th data-i18n="colValue">Status / Value</th>
-                        <th data-i18n="colDesc">Description</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>
-                        <td data-i18n="paramRole">Role</td>
-                        <td><code>{{role}}</code></td>
-                        <td data-i18n="descRole">Account permission profile</td>
-                    </tr>
-                    <tr>
-                        <td data-i18n="paramExceeded">Exceeded</td>
-                        <td><code>{{exceeded}}</code></td>
-                        <td data-i18n="descExceeded">Whether current cycle quota has been exhausted</td>
-                    </tr>
-                    <tr>
-                        <td data-i18n="paramBan">Security Ban</td>
-                        <td><code>{{banned}}</code></td>
-                        <td data-i18n="descBan">Account restriction flag from security WAF</td>
-                    </tr>
-                    <tr>
-                        <td data-i18n="paramTtl">Ban TTL</td>
-                        <td><code>{{ban_ttl}}s</code></td>
-                        <td data-i18n="descTtl">Remaining duration until account unban</td>
-                    </tr>
-                    <tr>
-                        <td data-i18n="paramFingerprint">Authentication</td>
-                        <td><code data-i18n="{{token_status_key}}">{{token_status}}</code></td>
-                        <td data-i18n="descFingerprint">Whether an upstream credential is configured</td>
-                    </tr>
-                    <tr>
-                        <td data-i18n="paramModels">Registered Endpoints</td>
-                        <td><code>Chat, Deep (xxhd), English (en), TTS, ASR</code></td>
-                        <td data-i18n="descModels">Supported proxy API endpoints</td>
-                    </tr>
-                </tbody>
-            </table>
-
-            <div class="raw-title" data-i18n="rawTitle">Upstream JSON Response</div>
-            <pre><code>{{pretty_json}}</code></pre>
-        </div>
-
-        <div class="footer">
-            <span>fanzha-ai-proxy v4.3.0</span>
-            <span><span data-i18n="footerNode">Local Proxy Node</span>: 127.0.0.1:{{port}}</span>
-        </div>
+<svg class="usage-icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="u-shield" viewBox="0 0 24 24"><path d="m12 2 8.4 3.6v5.6c0 4.8-3.1 8.2-8.4 10.6-5.3-2.4-8.4-5.8-8.4-10.6V5.6Z"/><path d="m8.5 12 2.3 2.3 4.8-5"/></symbol>
+  <symbol id="u-chat" viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-8 8H5l-3 2 1.1-5A8.5 8.5 0 1 1 20 11.5Z"/></symbol>
+  <symbol id="u-chart" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7.5 16v-4m4.5 4V7m4.5 9v-6"/></symbol>
+  <symbol id="u-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="u-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c.6-4.1 3.2-6.1 7.2-6.1s6.6 2 7.2 6.1"/></symbol>
+  <symbol id="u-runtime" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6.5" rx="2"/><rect x="3" y="13.5" width="18" height="6.5" rx="2"/><path d="M7 7.3h.1M7 16.8h.1"/></symbol>
+  <symbol id="u-refresh" viewBox="0 0 24 24"><path d="M20 5v5h-5M4 19v-5h5"/><path d="M5.1 9.5a7.4 7.4 0 0 1 12.3-4L20 9M4 15l2.6 3.4a7.4 7.4 0 0 0 12.3-4"/></symbol>
+  <symbol id="u-mic" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.6 10.4a6.4 6.4 0 0 0 12.8 0M12 16.8v4.5m-4 0h8"/></symbol>
+  <symbol id="u-sound" viewBox="0 0 24 24"><path d="M4 10v4m4.1-8v12m4-15v18m4-13v10m4-8v4"/></symbol>
+  <symbol id="u-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="u-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><ellipse cx="12" cy="12" rx="3.7" ry="8.5"/><path d="M3.7 12h16.6"/></symbol>
+  <symbol id="u-menu" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+</svg>
+<div class="workspace usage-workspace">
+  <aside class="rail usage-rail" id="usage-rail" aria-label="工作区导航" data-en-aria="Workspace navigation">
+    <div class="brand"><span class="brand-mark"><svg aria-hidden="true"><use href="#u-shield"/></svg></span><span>反诈 AI</span></div>
+    <a class="back-chat" data-chat-link href="/chat"><svg aria-hidden="true"><use href="#u-chat"/></svg><span data-chat-label>打开对话</span></a>
+    <div class="usage-nav-label" data-en="Usage &amp; account">用量与账户</div>
+    <nav class="usage-nav" aria-label="本页目录" data-en-aria="On this page">
+      <a href="#overview" aria-current="location"><svg aria-hidden="true"><use href="#u-chart"/></svg><span data-en="Quota overview">配额概览</span></a>
+      <a href="#activity"><svg aria-hidden="true"><use href="#u-activity"/></svg><span data-en="Today's activity">今日活动</span></a>
+      <a href="#account"><svg aria-hidden="true"><use href="#u-user"/></svg><span data-en="Account details">账户资料</span></a>
+      <a href="#runtime"><svg aria-hidden="true"><use href="#u-runtime"/></svg><span data-en="Runtime">运行状态</span></a>
+    </nav>
+    <div class="rail-actions">
+      <label class="theme-control"><svg aria-hidden="true"><use href="#u-theme"/></svg><span data-en="Theme">外观</span>
+        <select id="theme-mode" aria-label="外观主题" data-en-aria="Appearance theme"><option value="auto" data-en="System">跟随系统</option><option value="light" data-en="Light">浅色</option><option value="dark" data-en="Dark">深色</option></select>
+      </label>
+      <button type="button" id="lang-btn"><svg aria-hidden="true"><use href="#u-globe"/></svg><span id="language-label">English</span></button>
     </div>
-
-    <script nonce="{{nonce}}">
-        const i18nData = {
-            en: {
-                title: "Quota and Telemetry Dashboard",
-                subtitle: "Upstream Account Quota and Restriction Status",
-                refreshBtn: "Refresh",
-                themeBtn: "Theme",
-                langBtn: "Language",
-                statusNormal: "Quota available",
-                statusUnknown: "Unavailable",
-                errorTitle: "Quota status unavailable",
-                credentialConfigured: "Configured",
-                credentialMissing: "Not configured",
-                statusBanned: "Banned",
-                statusExceeded: "Exceeded",
-                metricRemaining: "Remaining Requests",
-                metricRemainingSub: "Queries left for current cycle",
-                metricUsed: "Used Requests",
-                metricUsedSub: "Total queries consumed",
-                metricLimit: "Cycle Limit",
-                metricLimitSub: "Max allowable queries",
-                progressTitle: "Quota Consumption",
-                colParam: "Parameter",
-                colValue: "Status / Value",
-                colDesc: "Description",
-                paramRole: "Role",
-                descRole: "Account permission profile",
-                paramExceeded: "Exceeded",
-                descExceeded: "Whether current cycle quota has been exhausted",
-                paramBan: "Security Ban",
-                descBan: "Account restriction flag from security WAF",
-                paramTtl: "Ban TTL",
-                descTtl: "Remaining duration until account unban",
-                paramFingerprint: "Authentication",
-                descFingerprint: "Whether an upstream credential is configured",
-                paramModels: "Registered Endpoints",
-                descModels: "Supported proxy API endpoints",
-                rawTitle: "Upstream JSON Response",
-                footerNode: "Local Proxy Node"
-            },
-            zh: {
-                title: "账户配额与运行监控面板",
-                subtitle: "上游账户配额与限制状态",
-                refreshBtn: "刷新",
-                themeBtn: "主题",
-                langBtn: "语言",
-                statusNormal: "配额可用",
-                statusUnknown: "状态未知",
-                errorTitle: "无法确认配额状态",
-                credentialConfigured: "已配置",
-                credentialMissing: "未配置",
-                statusBanned: "已封禁",
-                statusExceeded: "配额耗尽",
-                metricRemaining: "剩余提问次数",
-                metricRemainingSub: "当前周期剩余可用额度",
-                metricUsed: "已使用次数",
-                metricUsedSub: "累计消耗提问次数",
-                metricLimit: "周期总限额",
-                metricLimitSub: "单周期最大允许提问次数",
-                progressTitle: "配额消耗进度",
-                colParam: "参数名称",
-                colValue: "状态 / 数值",
-                colDesc: "参数说明",
-                paramRole: "角色权限",
-                descRole: "当前账户权限配置分组",
-                paramExceeded: "配额状态",
-                descExceeded: "当前周期调用额度是否已耗尽",
-                paramBan: "安全封禁",
-                descBan: "上游安全防火墙封禁状态",
-                paramTtl: "封禁倒计时",
-                descTtl: "距离账号自动解封剩余秒数",
-                paramFingerprint: "鉴权配置",
-                descFingerprint: "是否已配置上游鉴权凭证",
-                paramModels: "挂载端点",
-                descModels: "代理支持的接口",
-                rawTitle: "上游原始响应数据",
-                footerNode: "本地代理节点"
-            }
-        };
-
-        const quotaState = document.getElementById("status-badge").dataset.state;
-
-        function detectBrowserTheme() {
-            return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-        }
-
-        function detectBrowserLang() {
-            const lang = (navigator.language || (navigator.languages && navigator.languages[0]) || 'en').toLowerCase();
-            return lang.startsWith('zh') ? 'zh' : 'en';
-        }
-
-        let currentTheme = detectBrowserTheme();
-        let currentLang = detectBrowserLang();
-
-        function applyTheme(theme) {
-            currentTheme = theme;
-            document.documentElement.setAttribute('data-theme', theme);
-            const themeLabel = theme === 'dark' ? 'Dark' : 'Light';
-            document.getElementById('theme-btn').textContent = i18nData[currentLang].themeBtn + ': ' + themeLabel;
-        }
-
-        function applyLanguage(lang) {
-            currentLang = lang;
-            document.documentElement.lang = lang;
-            const dict = i18nData[lang];
-            document.querySelectorAll('[data-i18n]').forEach(el => {
-                const key = el.getAttribute('data-i18n');
-                if (dict[key]) {
-                    el.textContent = dict[key];
-                }
-            });
-
-            const langLabel = lang === 'zh' ? '中文' : 'EN';
-            document.getElementById('lang-btn').textContent = dict.langBtn + ': ' + langLabel;
-            applyTheme(currentTheme);
-            updateBadge();
-        }
-
-        function updateBadge() {
-            const badge = document.getElementById('status-badge');
-            const remainingVal = document.getElementById('metric-remaining-val');
-            const dict = i18nData[currentLang];
-
-            const states = {
-                banned: { label: 'statusBanned', color: '#ef4444', background: 'rgba(239, 68, 68, 0.15)' },
-                exceeded: { label: 'statusExceeded', color: '#f59e0b', background: 'rgba(245, 158, 11, 0.15)' },
-                normal: { label: 'statusNormal', color: '#10b981', background: 'rgba(16, 185, 129, 0.15)' },
-                unknown: { label: 'statusUnknown', color: '#9ca3af', background: 'rgba(156, 163, 175, 0.15)' }
-            };
-            const state = states[quotaState] || states.unknown;
-            badge.textContent = dict[state.label];
-            badge.style.backgroundColor = state.background;
-            badge.style.color = state.color;
-            badge.style.borderColor = state.color;
-            remainingVal.style.color = state.color;
-        }
-
-        function toggleTheme() {
-            applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
-        }
-
-        function toggleLanguage() {
-            applyLanguage(currentLang === 'zh' ? 'en' : 'zh');
-        }
-
-        document.getElementById('refresh-btn').addEventListener('click', () => location.reload());
-        document.getElementById('theme-btn').addEventListener('click', toggleTheme);
-        document.getElementById('lang-btn').addEventListener('click', toggleLanguage);
-
-        applyLanguage(currentLang);
-        applyTheme(currentTheme);
-    </script>
+  </aside>
+  <button class="usage-scrim" id="usage-scrim" type="button" aria-label="收起导航" data-en-aria="Close navigation" tabindex="-1" hidden></button>
+  <div class="usage-desk" id="usage-desk">
+    <header class="usage-bar">
+      <div class="usage-bar-inner">
+        <button type="button" id="usage-menu" aria-label="打开导航" data-en-aria="Open navigation" aria-controls="usage-rail" aria-expanded="false"><svg aria-hidden="true"><use href="#u-menu"/></svg></button>
+        <span class="workspace-name" data-en="Workspace">工作区</span><span class="path-slash" aria-hidden="true">/</span>
+        <strong data-en="Usage &amp; account">用量与账户</strong>
+        <a class="mobile-back-chat" data-chat-link href="/chat"><svg aria-hidden="true"><use href="#u-chat"/></svg><span class="usage-sr" data-chat-label>打开对话</span></a>
+        <button type="button" id="refresh-btn"><svg aria-hidden="true"><use href="#u-refresh"/></svg><span data-en="Refresh">刷新数据</span></button>
+      </div>
+    </header>
+    <main class="usage-main" id="usage-main">
+      <div class="usage-content">
+        <section id="overview" tabindex="-1" aria-labelledby="overview-title">
+          <div class="overview-heading"><h1 id="overview-title" data-en="Quota overview">配额概览</h1>
+            <p><span data-en="Last checked">查询时间</span> <time id="checked-at">{{checked_at}}</time></p>
+          </div>
+          <div id="error-banner" class="usage-notice" role="alert" {{error_hidden}}>
+            <strong data-i18n="errorTitle">无法确认配额状态</strong><p>{{error}}</p>
+          </div>
+          <div class="overview-grid">
+            <div class="quota-panel">
+              <div class="quota-top"><h2 data-en="Requests remaining">本周期剩余额度</h2>
+                <span class="quota-badge" id="status-badge" data-i18n="{{status_key}}" data-state="{{state}}">{{status_text}}</span>
+              </div>
+              <div class="quota-number"><div id="metric-remaining-val" class="metric-value">{{remaining}}</div><span data-en="requests">次</span></div>
+              <div class="quota-bar-head"><span data-en="Quota used">已用比例</span><strong>{{percentage_label}}</strong></div>
+              <progress class="quota-progress" aria-label="已用配额比例" data-en-aria="Quota consumed" max="100" value="{{percentage}}">{{percentage_label}}</progress>
+              <div class="quota-caption"><span><span data-en="Used">已使用</span> <b>{{used}}</b></span><span><span data-en="Cycle limit">周期总额</span> <b>{{limit}}</b></span></div>
+            </div>
+            <section class="restriction-panel" aria-labelledby="restriction-title">
+              <div class="panel-heading"><span class="section-icon"><svg aria-hidden="true"><use href="#u-shield"/></svg></span><h2 id="restriction-title" data-en="Account restrictions">账户限制</h2></div>
+              <dl class="restriction-list">
+                <div><dt data-en="Quota exhausted">配额耗尽</dt><dd class="flag">{{exceeded}}</dd></div>
+                <div><dt data-en="Security ban">安全封禁</dt><dd class="flag">{{banned}}</dd></div>
+                <div><dt data-en="Time until unban">距解封剩余</dt><dd>{{ban_ttl}} <span data-en="s">秒</span></dd></div>
+              </dl>
+            </section>
+          </div>
+        </section>
+        <section id="activity" tabindex="-1" aria-labelledby="activity-title">
+          <div class="section-heading"><h2 id="activity-title" data-en="Today's activity">今日活动</h2></div>
+          <div class="activity-grid">
+            <div class="activity-stat"><div class="stat-label"><svg aria-hidden="true"><use href="#u-chat"/></svg><span data-en="Questions">对话提问</span></div><strong id="today-questions">{{today_questions}}</strong></div>
+            <div class="activity-stat"><div class="stat-label"><svg aria-hidden="true"><use href="#u-mic"/></svg><span data-en="Transcriptions">语音转写</span></div><strong id="today-asr">{{today_asr}}</strong></div>
+            <div class="activity-stat"><div class="stat-label"><svg aria-hidden="true"><use href="#u-sound"/></svg><span data-en="Speech syntheses">语音合成</span></div><strong id="today-tts">{{today_tts}}</strong></div>
+          </div>
+          <p class="source-note" data-en="Counts come from the current-account response, with the usage response as a fallback. A dash means unavailable.">次数取自本次查询的账户资料，缺项时取用量接口的值。横线表示暂无数据。</p>
+        </section>
+        <section id="account" tabindex="-1" aria-labelledby="profile-title">
+          <div class="section-heading"><h2 id="profile-title" data-en="Account details">账户资料</h2></div>
+          <p id="profile-warning" class="usage-notice" role="status" data-i18n="profileUnavailable" {{profile_hidden}}>当前账户资料查询失败。</p>
+          <div class="table-shell"><table class="profile-table">
+            <caption class="usage-sr" data-en="Account fields reported by each upstream source">本次查询来自两个接口的账户字段</caption>
+            <thead><tr><th scope="col" data-en="Field">字段</th><th scope="col" data-en="Usage response">用量接口</th><th scope="col" data-en="Current account">账户接口</th></tr></thead>
+            <tbody>{{profile_rows}}</tbody>
+          </table></div>
+        </section>
+        <section id="runtime" tabindex="-1" aria-labelledby="runtime-title">
+          <div class="section-heading"><h2 id="runtime-title" data-en="Runtime">运行状态</h2></div>
+          <dl class="runtime-list">
+            <div><dt data-en="Upstream credential">上游鉴权凭证</dt><dd data-i18n="{{token_status_key}}">{{token_status}}</dd></div>
+            <div><dt data-en="Supported endpoints">已挂载接口</dt><dd>Chat · Deep (xxhd) · English (en) · TTS · ASR</dd></div>
+            <div><dt data-en="Local proxy node">本地代理节点</dt><dd><code>127.0.0.1:{{port}}</code></dd></div>
+            <div><dt data-en="Proxy version">代理版本</dt><dd><code>fanzha-ai-proxy v4.3.0</code></dd></div>
+          </dl>
+          <details class="diagnostics"><summary data-en="Upstream diagnostics · filtered JSON">上游诊断 · 已筛选的 JSON</summary><pre><code>{{pretty_json}}</code></pre></details>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+<script nonce="{{nonce}}">
+(() => {
+  "use strict";
+  const get = id => document.getElementById(id);
+  const mobile = matchMedia("(max-width: 760px)");
+  const nav = get("usage-rail"), desk = get("usage-desk"), menu = get("usage-menu");
+  const main = get("usage-main");
+  const links = Array.from(document.querySelectorAll(".usage-nav a"));
+  const sections = links.map(link => document.querySelector(link.hash));
+  const chatLinks = document.querySelectorAll("[data-chat-link]");
+  function sourceChat() {
+    try {
+      const source = window.opener;
+      if (source && !source.closed && source.location.origin === location.origin && source.location.pathname === "/chat") return source;
+    } catch { /* The originating tab may have navigated to a different site. */ }
+    return null;
+  }
+  function updateChatLinks() {
+    const label = sourceChat() ? (lang === "en" ? "Return to original chat" : "回到原对话") : (lang === "en" ? "Open chat" : "打开对话");
+    chatLinks.forEach(link => {
+      link.querySelector("[data-chat-label]").textContent = label;
+      link.title = label;
+    });
+  }
+  chatLinks.forEach(link => link.addEventListener("click", event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    const source = sourceChat();
+    if (!source) return;
+    source.focus();
+    event.preventDefault();
+    window.close();
+  }));
+  window.addEventListener("focus", updateChatLinks);
+  const langKey = "fanzha.usage.language";
+  const words = {
+    zh: {errorTitle:"无法确认配额状态",statusNormal:"配额可用",statusUnknown:"状态未知",statusBanned:"已封禁",statusExceeded:"配额耗尽",credentialConfigured:"已配置",credentialMissing:"未配置",profileUnavailable:"当前账户资料查询失败。",yes:"是",no:"否"},
+    en: {errorTitle:"Quota status unavailable",statusNormal:"Available",statusUnknown:"Unavailable",statusBanned:"Banned",statusExceeded:"Exhausted",credentialConfigured:"Configured",credentialMissing:"Not configured",profileUnavailable:"Current-account details could not be retrieved.",yes:"Yes",no:"No"}
+  };
+  function preference(key) { try { return localStorage.getItem(key); } catch { return null; } }
+  function remember(key, value) { try { localStorage.setItem(key, value); } catch {} }
+  let lang;
+  const browserLang = () => (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const flags = document.querySelectorAll(".flag");
+  flags.forEach(el => { el.dataset.value = el.textContent.trim(); });
+  const timestamp = get("checked-at");
+  const utc = timestamp.textContent.trim().replace(" ", "T").replace(" UTC", "Z");
+  const date = new Date(utc);
+  function applyLanguage(value) {
+    lang = value === "en" || value === "zh" ? value : browserLang();
+    document.documentElement.lang = lang;
+    document.title = lang === "zh" ? "用量与账户 · 反诈 AI" : "Usage & account · 反诈 AI";
+    document.querySelectorAll("[data-en]").forEach(el => {
+      if (!el.hasAttribute("data-zh")) el.dataset.zh = el.textContent;
+      el.textContent = el.dataset[lang];
+    });
+    document.querySelectorAll("[data-en-aria]").forEach(el => {
+      if (!el.hasAttribute("data-zh-aria")) el.dataset.zhAria = el.getAttribute("aria-label");
+      el.setAttribute("aria-label", lang === "zh" ? el.dataset.zhAria : el.dataset.enAria);
+    });
+    document.querySelectorAll("[data-i18n]").forEach(el => {
+      const text = words[lang][el.dataset.i18n];
+      if (text) el.textContent = text;
+    });
+    flags.forEach(el => { el.textContent = ({true:words[lang].yes,false:words[lang].no})[el.dataset.value] || "—"; });
+    if (Number.isFinite(date.getTime())) {
+      timestamp.dateTime = date.toISOString();
+      timestamp.textContent = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en-GB", {
+        year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", timeZoneName:"short"
+      }).format(date);
+    }
+    get("language-label").textContent = lang === "zh" ? "English" : "中文";
+    get("lang-btn").setAttribute("aria-label", lang === "zh" ? "切换到英语" : "Switch to Chinese");
+    updateChatLinks();
+  }
+  function toggleLanguage() { applyLanguage(lang === "zh" ? "en" : "zh"); remember(langKey, lang); }
+  function drawer(open) {
+    const hadFocus = nav.contains(document.activeElement);
+    document.body.classList.toggle("usage-nav-open", open);
+    get("usage-scrim").hidden = !open;
+    menu.setAttribute("aria-expanded", String(open));
+    nav.inert = mobile.matches && !open;
+    desk.inert = open;
+    if (open) nav.querySelector("a").focus();
+    else if (mobile.matches && hadFocus) menu.focus();
+  }
+  function highlight() {
+    const top = main.getBoundingClientRect().top + 32;
+    let index = 0;
+    for (let i = 1; i < sections.length; i++) {
+      if (sections[i].getBoundingClientRect().top <= top) index = i;
+    }
+    if (main.scrollTop > 0 && main.scrollTop + main.clientHeight >= main.scrollHeight - 2) index = sections.length - 1;
+    links.forEach((link, i) => {
+      if (i === index) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    });
+  }
+  links.forEach((link, index) => link.addEventListener("click", () => {
+    drawer(false);
+    sections[index].focus({preventScroll:true});
+  }));
+  document.getElementById('refresh-btn').addEventListener('click', event => {
+    event.currentTarget.setAttribute("aria-busy", "true");
+    location.reload();
+  });
+  document.getElementById('lang-btn').addEventListener('click', toggleLanguage);
+  menu.addEventListener("click", () => drawer(true));
+  get("usage-scrim").addEventListener("click", () => drawer(false));
+  document.addEventListener("keydown", event => { if (event.key === "Escape" && !get("usage-scrim").hidden) drawer(false); });
+  mobile.addEventListener("change", () => drawer(false));
+  window.addEventListener("storage", event => {
+    if (!event.key || event.key === langKey) applyLanguage(preference(langKey));
+  });
+  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  main.addEventListener("scroll", highlight, {passive:true});
+  applyLanguage(preference(langKey));
+  drawer(false);
+  highlight();
+})();
+</script>
 </body>
 </html>

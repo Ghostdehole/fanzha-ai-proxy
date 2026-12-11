@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 logger = logging.getLogger("fanzha-proxy")
+# HTTPX's informational request logs include account IDs and conversation URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def clean_token(token: Optional[str]) -> str:

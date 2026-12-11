@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import AsyncIterator, Optional, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
 
 import anyio
 import httpx
@@ -15,7 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from adapter import CHAT_MODELS, OpenAIAdapter
-from auth import get_upstream_token
+from auth import get_account_token, get_upstream_token
 from config import config, logger
 from errors import APIError
 
@@ -27,6 +27,7 @@ class StreamState:
     finish_reason: str = "stop"
     complete: bool = False
     has_text: bool = False
+    brief_parts: Optional[List[str]] = None
 
 
 def upstream_error(message: str) -> APIError:
@@ -229,6 +230,8 @@ async def _chat_text(service, session_id, token, options, state: StreamState) ->
                         phase.has_text = True
                         if not warmup:
                             yield frame.text
+                        elif state.brief_parts is not None:
+                            state.brief_parts.append(frame.text)
                     if frame.finish_reason is not None:
                         if warmup and frame.finish_reason == "content_filter":
                             raise APIError("Upstream filtered the brief answer.", 403, "permission_error")
@@ -267,21 +270,48 @@ class ClosingStreamingResponse(StreamingResponse):
 @router.post("/v1/chat/completions")
 @router.post("/chat/completions")
 async def chat_completions(request: Request):
+    return await _complete(request, account_chat=False)
+
+
+@router.post("/chat/session/completions")
+async def account_chat_completions(request: Request):
+    """Append one question to a verified conversation in the current account."""
+    return await _complete(request, account_chat=True)
+
+
+async def _complete(request: Request, *, account_chat: bool):
     service = request.app.state.service
+    headers = {}
     try:
-        token = get_upstream_token(request, service)
+        token = get_account_token(request) if account_chat else get_upstream_token(request, service)
         try:
             payload = await request.json()
         except (ValueError, UnicodeError, RecursionError):
             raise APIError("Invalid JSON payload.", status_code=400, err_type="invalid_request_error") from None
         cfg = getattr(service, "cfg", config)
+        handle = None
+        if account_chat:
+            if not isinstance(payload, dict):
+                raise APIError("Expected a JSON object.", 400, "invalid_request_error")
+            handle = payload.pop("conversation", None)
+            if handle is not None and (not isinstance(handle, str) or not handle):
+                raise APIError("Invalid conversation handle.", 400, "invalid_request_error")
+            messages = payload.get("messages")
+            if (not isinstance(messages, list) or len(messages) != 1 or not isinstance(messages[0], dict)
+                    or messages[0].get("role") != "user" or not isinstance(messages[0].get("content"), str)):
+                raise APIError("Send the current user question only.", 400, "invalid_request_error")
         options = OpenAIAdapter.validate_chat(payload, cfg.default_model, getattr(cfg, "max_chat_chars", 128000))
-        # The supplied history is the sole source of context; no message hash
-        # or shared upstream session can mix accounts or conversation branches.
-        session_id = await service.create_session(token)
-        state = StreamState()
+        if account_chat:
+            session_id, scope, handle = await service.history.conversation(token, handle)
+            headers = {"X-Conversation-Handle": handle, "X-Conversation-Scope": scope, "Cache-Control": "no-store"}
+        else:
+            # OpenAI clients supply their own ordered history and may branch it.
+            session_id = await service.create_session(token)
+        state = StreamState(brief_parts=[] if account_chat and CHAT_MODELS[options.model][0] else None)
         upstream = _chat_text(service, session_id, token, options, state)
         first = await upstream.__anext__()
+        brief = "".join(state.brief_parts or ())
+        state.brief_parts = None
     except APIError as error:
         return error.response()
     except asyncio.CancelledError:
@@ -300,8 +330,9 @@ async def chat_completions(request: Request):
             return JSONResponse({
                 "id": chat_id, "object": "chat.completion", "created": created,
                 "model": options.model,
+                **({"brief_reply": brief} if brief else {}),
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "".join(parts)}, "finish_reason": state.finish_reason}],
-            })
+            }, headers=headers)
         except APIError as error:
             return error.response()
         except asyncio.CancelledError:
@@ -319,6 +350,8 @@ async def chat_completions(request: Request):
     async def event_generator() -> AsyncIterator[str]:
         try:
             yield chunk({"role": "assistant", "content": ""})
+            if brief:
+                yield "data: " + json.dumps({"brief_reply": brief}, ensure_ascii=False) + "\n\n"
             yield chunk({"content": first})
             async for text in upstream:
                 yield chunk({"content": text})
@@ -337,5 +370,5 @@ async def chat_completions(request: Request):
                 await upstream.aclose()
 
     return ClosingStreamingResponse(event_generator(), upstream=upstream, media_type="text/event-stream", headers={
-        "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no",
+        "Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no", **headers,
     })

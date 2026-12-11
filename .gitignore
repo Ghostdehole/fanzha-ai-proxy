@@ -1,40 +1,52 @@
+# Local configuration, login state and browser profiles
 .env
-.env.local
-.env.*.tmp
-.env.*.local
-.env.txt
-
-.pytest_cache/
-.coverage
-htmlcov/
+.env.*
+.env~
+!/.env.example
+fanzha-chat-key-*.env
 .fanzha-token-state.json
 .fanzha-token-state.json.*
-*.wav
-*.mp3
-*.webm
-*.ogg
+.browser-profile/
+.browser-profile.*
+.browser-profile-*
 
+# Python tooling, dependencies and generated packages
 __pycache__/
 *.py[cod]
 *$py.class
-*.log
-*.pyc
-
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 venv/
 .venv/
+.venv-*/
 env/
 ENV/
+node_modules/
+build/
+dist/
+*.egg-info/
 
+# Local recordings and synthesized speech
+*.flac
+*.m4a
+*.mp3
+*.mp4
+*.mpeg
+*.mpga
+*.ogg
+*.wav
+*.webm
+
+# Local logs and editor metadata
+*.log
 .vscode/
 .idea/
 *.swp
 *.swo
 .DS_Store
 Thumbs.db
-
-build/
-dist/
-*.egg-info/
-
-# 取号脚本的浏览器配置目录（含登录 cookie，勿提交）
-.browser-profile/

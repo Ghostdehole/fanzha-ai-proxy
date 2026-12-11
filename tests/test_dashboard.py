@@ -1,13 +1,16 @@
 import copy
+import html
+import json
 import re
 from html.parser import HTMLParser
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from account_display import public_profile
 from errors import APIError
 from routers import dashboard
 
@@ -19,7 +22,8 @@ def usage():
 
 @pytest.fixture
 def client(monkeypatch, usage):
-    service = SimpleNamespace(access_token="private-credential-should-not-display", fetch_usage=AsyncMock(return_value=usage))
+    service = SimpleNamespace(access_token="private-credential-should-not-display",
+                              fetch_usage=AsyncMock(return_value=usage), fetch_profile=AsyncMock(return_value={}))
     app = FastAPI()
     app.state.service = service
     app.include_router(dashboard.router)
@@ -38,6 +42,7 @@ def test_usage_json_negotiation_preserves_success(client, usage, path, accept):
     assert response.headers["Cache-Control"] == "no-store"
     assert "Accept" in response.headers["Vary"]
     service.fetch_usage.assert_awaited_once_with(None)
+    service.fetch_profile.assert_not_awaited()
 
 
 @pytest.mark.parametrize("accept", ["text/html", "text/html,application/xhtml+xml,*/*;q=0.8", "*/*", "text/html;q=1, application/json;q=0.5"])
@@ -53,16 +58,16 @@ def test_html_success_security_headers_and_controls(client, accept):
     assert 'data-i18n="credentialConfigured"' in response.text
     assert 'data-i18n="errorTitle"' in response.text
     assert 'role="alert" hidden' in response.text
-    assert "toggleTheme" in response.text and "toggleLanguage" in response.text
+    assert 'id="theme-mode"' in response.text and "toggleLanguage" in response.text
     assert "document.documentElement.lang = lang" in response.text
-    assert "账户配额与运行监控面板" in response.text
+    assert "用量与账户" in response.text and "配额概览" in response.text
     assert 'data-theme="dark"' in response.text
     assert "onclick=" not in response.text
     assert "style=" not in response.text
-    for button in ("refresh-btn", "theme-btn", "lang-btn"):
+    for button in ("refresh-btn", "lang-btn"):
         assert f"document.getElementById('{button}').addEventListener('click'" in response.text
     nonces = re.findall(r'<(?:style|script) nonce="([^"]+)"', response.text)
-    assert len(nonces) == 2 and nonces[0] == nonces[1]
+    assert len(nonces) == 3 and len(set(nonces)) == 1
     csp = response.headers["Content-Security-Policy"]
     assert f"script-src 'nonce-{nonces[0]}'" in csp
     assert f"style-src 'nonce-{nonces[0]}'" in csp
@@ -114,6 +119,7 @@ def test_auth_error_does_not_query_upstream(client, monkeypatch):
     assert response.status_code == 401
     assert 'data-state="unknown"' in response.text
     service.fetch_usage.assert_not_awaited()
+    service.fetch_profile.assert_not_awaited()
 
 
 @pytest.mark.parametrize("key,value", [
@@ -213,7 +219,7 @@ def test_html_escapes_all_upstream_text_and_does_not_interpolate_it_in_js(usage)
     parsed = PageParser()
     parsed.feed(page)
     assert all(tag != "img" for tag, attrs in parsed.tags)
-    assert sum(tag == "script" for tag, attrs in parsed.tags) == 1
+    assert sum(tag == "script" for tag, attrs in parsed.tags) == 2
     assert "xss-marker" not in "".join(parsed.script_data)
     assert attack in "".join(parsed.data)
     assert "{{token_status}}" in page
@@ -224,6 +230,146 @@ def test_html_escapes_all_upstream_text_and_does_not_interpolate_it_in_js(usage)
 def test_direct_render_of_bad_business_response_is_unknown(usage):
     usage["code"] = 401
     assert 'data-state="unknown"' in dashboard.render_dashboard_html(usage, "configured")
+
+
+def test_profile_sources_are_separate_and_html_preview_only_shows_public_fields(client, usage):
+    http, service = client
+    fields = {
+        "nickname": "Example <Reader>", "role": "USER", "isVip": False,
+        "created_at": "2026-01-02T09:08:07", "qa_today": 0, "voice_asr_today": 2,
+        "voice_tts_today": 3, "locale": "zh-CN", "version_mode": "default",
+        "elder_font_size": 18, "theme": "light", "followSystem": True,
+    }
+    private = {"accessToken": "hidden-token", "email": "hidden@example.invalid",
+               "phone": "hidden-phone", "user_id": "hidden-id",
+               "permissions": ["hidden-permission"], "avatar": "https://hidden.invalid/a"}
+    usage["data"].update(fields, **private)
+    usage["message"] = "hidden-diagnostic"
+    service.fetch_usage.return_value = usage
+    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    for key, value in fields.items():
+        row = re.search(rf'<tr data-profile-key="{key}".*?</tr>', page).group()
+        display = {True: "Yes", False: "No"}[value] if isinstance(value, bool) else str(value)
+        assert f">{html.escape(display)}<" in row
+    for marker in ("hidden-", "hidden@example.invalid", "hidden.invalid"):
+        assert marker not in page
+    preview = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))
+    assert preview == {"code": 200, "message": "[redacted]", "data": {key: val for key, val in usage["data"].items() if key not in private}}
+    # Machine clients keep the original upstream response even when it has extensions.
+    assert http.get("/usage", headers={"Accept": "application/json"}).json() == usage
+
+
+def test_malformed_optional_profile_fields_leave_quota_available(client, usage):
+    http, service = client
+    usage["data"].update({"nickname": {"unwanted": "nested-private"}, "isVip": 1,
+                          "qa_today": "0", "voice_asr_today": -1, "voice_tts_today": True,
+                          "theme": "x" * 257, "followSystem": None})
+    service.fetch_usage.return_value = usage
+    response = http.get("/usage", headers={"Accept": "text/html"})
+    assert response.status_code == 200
+    assert 'data-state="normal"' in response.text
+    assert "nested-private" not in response.text
+    for key in ("nickname", "isVip", "qa_today", "voice_asr_today", "voice_tts_today", "theme", "followSystem"):
+        row = re.search(rf'<tr data-profile-key="{key}".*?</tr>', response.text).group()
+        assert '<td>—</td><td>—</td>' in row
+
+
+def test_dashboard_reads_both_sources_again_on_each_visit(client, usage, monkeypatch):
+    http, service = client
+    monkeypatch.setattr(dashboard, "get_upstream_token", lambda request, service: "example-override")
+    updated = copy.deepcopy(usage)
+    updated["data"].update({"used": 8, "remaining": 12})
+    service.fetch_usage.side_effect = [usage, updated]
+    service.fetch_profile.side_effect = [{"nickname": "FirstUser", "qa_today": 0},
+                                        {"nickname": "SecondUser", "qa_today": 2}]
+    first, second = (http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2))
+    assert "FirstUser" in first.text and "FirstUser" not in second.text
+    assert "SecondUser" in second.text and ">12</div>" in second.text
+    assert service.fetch_usage.await_args_list == service.fetch_profile.await_args_list == [call("example-override")] * 2
+    assert 'data-i18n="profileUnavailable" hidden' in first.text
+    assert second.headers["cache-control"] == "no-store"
+    assert 'type="file"' not in second.text
+    assert "window.addEventListener('pageshow'" in second.text and "if (event.persisted) location.reload()" in second.text
+
+
+def test_account_and_usage_fail_independently(client, usage):
+    http, service = client
+    failure = APIError("Internal credential detail", status_code=503)
+    service.fetch_profile.side_effect = [{"nickname": "LiveAccount"}, failure]
+    service.fetch_usage.side_effect = [APIError("Quota unavailable", status_code=503), usage]
+    first, second = (http.get("/usage", headers={"Accept": "text/html"}) for _ in range(2))
+    assert first.status_code == 503 and "LiveAccount" in first.text
+    assert 'data-state="unknown"' in first.text
+    assert second.status_code == 200 and 'data-state="normal"' in second.text
+    assert "LiveAccount" not in second.text and failure.message not in second.text
+    assert 'data-i18n="profileUnavailable" >' in second.text
+
+
+def test_safe_extended_telemetry_and_recursive_redaction(client, usage):
+    http, service = client
+    usage.update({"message": "Quota available", "period": {"start": "2026-05-01", "unit": "month"}})
+    usage["data"]["plan"] = {"name": "Pro", "status": "active", "limits": [{"extra_requests": 16}]}
+    usage["data"]["diagnostics"] = {
+        "label": "example-private", "traceId": 4321, "accessToken": "example-hidden-secret",
+        "readings": [{"left": 7, "permissions": ["example-private-permission"],
+                      "message": "Bearer example-credential", "plan": "person@example.invalid"}],
+    }
+    service.fetch_usage.return_value = usage
+    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    preview = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))
+    assert preview["period"] == usage["period"]
+    assert preview["message"] == "Quota available"
+    assert preview["data"]["plan"] == usage["data"]["plan"]
+    assert preview["data"]["diagnostics"] == {
+        "label": "[redacted]", "readings": [{"left": 7, "message": "[redacted]", "plan": "[redacted]"}],
+    }
+
+
+def test_diagnostics_have_bounded_depth_and_size_and_profile_values_are_filtered(client, usage):
+    http, service = client
+    usage["data"].update({"nickname": "reader@example.invalid", "period": "2026-05",
+                          "nested": {"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}},
+                          "samples": list(range(500))})
+    service.fetch_profile.return_value = {"nickname": "Bearer fixture-credential", "role": "user@example.invalid"}
+    page = http.get("/usage", headers={"Accept": "text/html"}).text
+    assert "example.invalid" not in page and "fixture-credential" not in page
+    data = json.loads(html.unescape(re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S)[-1]))["data"]
+    assert data["period"] == "2026-05" and "nickname" not in data
+    assert "[truncated]" in json.dumps(data["nested"])
+    assert 0 < len(data["samples"]) < 192
+
+
+def test_extra_diagnostic_numbers_require_metric_semantics():
+    source = {
+        "employeeNumber": 123456, "unrecognized": 987654, "status": 54321,
+        "requests": [1314, 2718], "dailyCounts": [0, 2], "calls_per_day": 19,
+        "unfamiliar": {"details": 5150, "latencyMilliseconds": 14.5,
+                       "extra_requests": 8, "quotaLeft": 0, "count": 12345678901},
+    }
+    result = dashboard._diagnostic_extras(source, set(), [192])
+    hidden = "[redacted]"
+    assert result == {
+        "unrecognized": hidden, "status": hidden, "requests": [hidden, hidden],
+        "dailyCounts": [0, 2], "calls_per_day": 19,
+        "unfamiliar": {"details": hidden, "latencyMilliseconds": 14.5,
+                       "extra_requests": 8, "quotaLeft": 0, "count": hidden},
+    }
+
+
+@pytest.mark.parametrize("created_at", [
+    "2024-02-29", "2026-12-11T18:04:15", "2026-12-11 18:04:15.123456",
+    "2026-12-11T18:04:15Z", "2026-12-11T18:04:15.123456789+08:00",
+])
+def test_profile_keeps_source_date_precision_and_timezone(created_at):
+    assert public_profile({"created_at": created_at}) == {"created_at": created_at}
+
+
+@pytest.mark.parametrize("created_at", [
+    "2026-02-29", "2026-12-11T25:00:00", "2026-12-11T18:04:15+08:90",
+    "reader@example.invalid", "Bearer fixture-credential", 1790000000,
+])
+def test_profile_omits_malformed_dates(created_at):
+    assert public_profile({"created_at": created_at}) == {}
 
 
 def test_public_health_is_only_process_liveness(client):

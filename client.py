@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional
 import anyio
 import httpx
 
+from account_display import public_profile
+from account_history import AccountHistory
 from config import AppConfig, clean_token, logger, validate_chat_key
 from errors import APIError
 from utils import split_text_for_tts, concatenate_wav_streams
@@ -57,6 +59,8 @@ class AntiFraudClient:
         self.chat_url = f"{base_url}/api/ai/chat?type=0"
         self.refresh_url = f"{base_url}/api/v1/user/token/refresh"
         self.usage_url = f"{base_url}/api/v1/conversations/usage"
+        self.profile_url = f"{base_url}/api/v1/user/me"
+        self.history = AccountHistory(self, base_url)
         self.tts_url = f"{base_url}/zwuat/api/v1/transcription/tts/volcengine"
         self.asr_url = f"{base_url}/zwuat/api/v1/transcription/asr/audio"
 
@@ -225,7 +229,10 @@ class AntiFraudClient:
         multipart = "files" in kwargs
         response = None
         try:
-            request = self.client.build_request(method, url, headers=self.build_headers(token, multipart), **kwargs)
+            headers = self.build_headers(token, multipart)
+            if method == "GET":
+                headers["Cache-Control"] = "no-cache, no-store"
+            request = self.client.build_request(method, url, headers=headers, **kwargs)
             response = await self._send_stream(request)
             self._check_http_status(response)
             return await self._read_json(response)
@@ -414,3 +421,10 @@ class AntiFraudClient:
 
     async def fetch_usage(self, current_token: Optional[str] = None) -> Dict[str, Any]:
         return await self._request_json("GET", self.usage_url, current_token, timeout=10.0)
+
+    async def fetch_profile(self, current_token: Optional[str] = None) -> Dict[str, Any]:
+        """Read display fields for the account authenticated on this request."""
+        response = await self._request_json("GET", self.profile_url, current_token, timeout=10.0)
+        if not isinstance(response.get("data"), dict):
+            raise APIError("Upstream returned invalid account details.", 502, "upstream_error")
+        return public_profile(response["data"])

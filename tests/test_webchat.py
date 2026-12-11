@@ -9,7 +9,7 @@ import pytest
 
 from config import AppConfig
 from main import create_app
-from routers.webchat import TEMPLATE_PATH
+from routers.webchat import render_chat_html
 
 
 @pytest.fixture
@@ -52,7 +52,8 @@ async def test_chat_browser_auth_and_api_errors(api):
     assert page.status_code == 200 and 'id="newChat"' in page.text
 
 
-def test_new_chat_discards_late_stream_callbacks(tmp_path):
+@pytest.mark.parametrize("feature", ["history", "voice", "account"])
+def test_webchat_interactions(tmp_path, feature):
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome")
     if not chrome and os.name == "nt":
         for folder in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
@@ -63,9 +64,9 @@ def test_new_chat_discards_late_stream_callbacks(tmp_path):
     if not chrome:
         pytest.skip("Chrome or Chromium is required for the browser regression test")
 
-    fixture = Path(__file__).with_name("webchat_history.js").read_text(encoding="utf-8")
+    fixture = Path(__file__).with_name(f"webchat_{feature}.js").read_text(encoding="utf-8")
     page = tmp_path / "chat.html"
-    template = TEMPLATE_PATH.read_text(encoding="utf-8")
+    template = render_chat_html("offline-test", AppConfig())
     page.write_text(template.replace("<head>", "<head><script>" + fixture + "</script>", 1), encoding="utf-8")
     run = subprocess.run([
         chrome, "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
@@ -73,4 +74,4 @@ def test_new_chat_discards_late_stream_callbacks(tmp_path):
         "--dump-dom", "--virtual-time-budget=5000", page.as_uri(),
     ], capture_output=True, encoding="utf-8", errors="replace", timeout=45)
     assert run.returncode == 0, run.stderr[-1200:]
-    assert 'data-history-test="passed"' in run.stdout, run.stdout[-1200:]
+    assert f'data-{feature}-test="passed"' in run.stdout, run.stdout[-1200:]

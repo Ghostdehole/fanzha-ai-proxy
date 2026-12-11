@@ -1,471 +1,220 @@
-# 国家反诈 AI 反向代理服务 (fanzha-ai-proxy)
+# 国家反诈 AI 代理 · fanzha-ai-proxy
 
-本项目将“国家反诈AI”（官方智脑平台）的私有通信接口封装为兼容常用 OpenAI 接口格式的 RESTful API 服务。
+在本机浏览器里进行反诈问答、查看当前上游账户的完整对话历史、用语音提问或朗读回复。项目也将同一套能力提供给支持自定义 OpenAI 兼容地址的客户端。问答、语音和账户数据均由已配置的上游处理。使用网页无需配置其他模型或语音服务。
 
-支持流式（SSE）打字机模式与非流式响应，支持深度研判推理引擎（`xxhd`）、多语种问答、语音合成（TTS）、语音识别转文字（ASR）以及内置的账户用量与风控监控仪表盘。可通过自定义 OpenAI 接口接入 Chatbox、Cherry Studio、NextChat、LobeChat、OneAPI / New API 等主流开源生态与客户端；具体可用功能取决于客户端配置和上游能力。
+## 快速开始
 
-> 本项目是独立的协议适配服务，并非完整 OpenAI API 实现。兼容模型名不代表调用 OpenAI 的模型；上游的内容范围、账户配额及使用规则仍然适用。接口支持范围见下文。
+准备 Python 3.9 或更高版本，并在项目根目录执行以下命令。已有配置的用户可直接启动服务。
 
----
+**Windows · PowerShell**
 
-## 功能特性
-
-- 常用接口协议适配：支持 `/v1/chat/completions`、`/v1/models`、`/v1/audio/speech`、`/v1/audio/transcriptions`。
-- 多模型能力覆盖：内置标准问答、官方深度研判模式（`xxhd` 详细推演引擎）及国际英文模式。
-- 语音合成与识别：支持多方言 TTS 语音合成（普通话、沪语、东北话、广西话、重庆话、英语）与 ASR 录音转文字。
-- 账户与配额监控：内置独立的 HTML/CSS/JS 遥测看板，支持查看调用额度、周期限额、WAF 封禁状态与倒计时。
-- 多轮上下文传递：每次请求建立独立上游会话，传入客户端携带的完整历史，避免不同账号或相同开场白之间串话。
-- 长效自动续期：内置并发安全锁，服务器 Access Token 返回 401 时使用 Refresh Token 刷新并重试一次，覆盖对话、音频及配额查询；已输出的聊天内容不会自动重放。
-- 网页请求适配：保留上游网页使用的 Origin、Referer、User-Agent 与渠道标头；网络可达性及风控结果仍由上游决定。
-- 模块化工程架构：遵循分层设计，路由、协议适配、网络通信、音频处理彼此解耦，易于二次开发与维护。
-
----
-
-## 支持模型一览
-
-| 模型名称 (Model ID) | 适用接口 | 特性说明 |
-| :--- | :--- | :--- |
-| `fanzha-ai` | `/v1/chat/completions` | 中文标准问答模式，响应速度快，适用于日常风险咨询。 |
-| `fanzha-ai-deep` | `/v1/chat/completions` | 中文深度研判模式，调用官方 `xxhd` 引擎进行推演和定性分析。 |
-| `fanzha-ai-en` | `/v1/chat/completions` | 国际版英文标准问答模式。 |
-| `fanzha-ai-en-deep` | `/v1/chat/completions` | 国际版英文深度研判模式。 |
-| `tts-1` | `/v1/audio/speech` | 语音合成引擎，支持普通话、沪语等方言及英语。 |
-| `tts-1-hd` | `/v1/audio/speech` | `tts-1` 的兼容别名，使用相同合成引擎，不提供额外音质档位。 |
-| `whisper-1` | `/v1/audio/transcriptions` | 语音识别引擎，将音频文件转写为文本。 |
-| `gpt-4o-mini` | `/v1/chat/completions` | 兼容性别名，映射至 `fanzha-ai`。 |
-
-`tts-1`、`tts-1-hd`、`whisper-1` 和 `gpt-4o-mini` 均用于客户端接口兼容，实际请求由反诈平台处理。可通过 `GET /v1/models` 获取列表；未知模型返回 `400`。
-
----
-
-## 令牌 (Token) 获取方式
-
-服务端使用你本人在官方平台的账号凭证。可在项目虚拟环境安装 `playwright`，再运行 `python get_token.py --browser chrome`，或在 Windows 双击 `get_token.bat` 使用 Edge。在打开的专用窗口完成登录，按提示操作后重启代理。脚本只接受官方 HTTPS 来源，每次一起更新 access token、refresh token 和可选聊天密钥。缺少的可选值会清空，切换账号后请重新导入。
-
-### 抓取步骤
-
-1. 在电脑浏览器（Chrome / Edge 等）打开官方网页端：[https://xzfzznt.gaj.sh.gov.cn](https://xzfzznt.gaj.sh.gov.cn)，按页面提供的方式注册并登录自己的账号。原版使用教程记录了手机号短信或邮箱登录、自有域名邮箱的用法，以及每个账号每天限额提问 20 条；当前注册方式和实际额度请以上游页面、账户配额为准，邮箱别名不代表无限可用额度。
-2. 按键盘 `F12` 打开开发者工具：
-   - 方式 A（读取存储）：进入 Application（应用程序）标签页，展开 Local Storage（本地存储空间），点击站点域名，找到键名为 `user` 的项，展开 JSON 数据即可查看到 `accessToken` 和 `refreshToken`。
-   - 方式 B（捕获请求）：进入 Network（网络）标签页，在网页发送一条提问。在网络记录中查看 `create_session` 或 `chat` 请求的 Request Headers（请求头），复制 `Authorization` 中 `Bearer ` 后面的字符串。
-3. 将获取到的字符串填入 `.env` 文件中的 `FANZHA_ACCESS_TOKEN` 和 `FANZHA_REFRESH_TOKEN`，无需包含 `Bearer ` 前缀。
-
-方式 B 的请求头通常只能获取 Access Token；需要自动续期时，还要从自己的登录数据中获取 Refresh Token。上游页面和存储格式可能调整。不要公开令牌、提交 `.env` 或上传包含令牌的截图。
-
----
-
-## 项目结构说明
-
-```text
-fanzha-ai-proxy/
-├── .env.example          # 环境变量示例，复制为 .env 后填写自己的配置
-├── .gitignore            # Git 忽略文件规则
-├── requirements.txt      # 运行依赖清单
-├── requirements-dev.txt  # 测试依赖清单
-├── pytest.ini            # 测试配置
-├── config.py             # 配置读取与日志格式化模块
-├── auth.py               # 代理鉴权与上游账户凭证选择
-├── errors.py             # 统一 API 错误格式
-├── utils.py              # WAV 音频校验拼接、文本切片
-├── adapter.py            # OpenAI 协议适配、历史编码与 SSE 打包
-├── client.py             # 上游 API 通信、独立会话与 Token 续期
-├── main.py               # 统一应用主入口、生命周期、中间件和路由聚合
-├── templates/
-│   └── dashboard.html    # 独立的用量遥测看板前端模板
-├── routers/
-│   ├── __init__.py       # 路由聚合导出
-│   ├── chat.py           # 对话补全接口与上游 SSE 解析
-│   ├── audio.py          # 语音合成与识别接口路由
-│   ├── models.py         # 模型列表接口路由
-│   └── dashboard.py      # 配额查看与健康检查接口路由
-├── tests/                # 本地模拟上游的回归测试
-├── docs/
-│   └── maintenance.md    # 修复记录及兼容性说明
-└── .github/workflows/
-    └── tests.yml         # GitHub Actions 自动测试
-```
-
----
-
-## 快速安装与启动
-
-### 1. 环境准备
-
-需要 Python 3.9 及以上版本，建议使用独立虚拟环境。
-
-```bash
-git clone https://github.com/Ghostdehole/fanzha-ai-proxy.git
-cd fanzha-ai-proxy
+```powershell
 python -m venv .venv
-
-# Windows PowerShell：.venv\Scripts\Activate.ps1
-# Windows CMD：.venv\Scripts\activate.bat
-# macOS / Linux：source .venv/bin/activate
-# 根据自己的系统执行上面对应的一条激活命令，然后安装依赖：
-python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 ```
 
-### 2. 配置环境变量
+在项目根目录的 `.env` 中填写平台签发给本人的 `FANZHA_ACCESS_TOKEN`。需要自动续期时再填 `FANZHA_REFRESH_TOKEN`。样例中的 `YOUR_…` 只是占位符，请替换实际使用的项，并将未使用的可选凭证留空。
 
-将项目根目录的 `.env.example` 复制为 `.env`，再编辑配置。Windows 请确认文件没有被保存成 `.env.txt`。基本配置如下：
+双击 **start.bat**，或在 PowerShell 运行 `.\start.bat`。看到启动信息后，保持窗口打开，进入[本机聊天页](http://127.0.0.1:8088/chat)。脚本使用项目中的 `.venv\Scripts\python.exe`，并读取配置里的端口。如果已有进程监听该端口，脚本会列出进程，选 `N` 可保留它并退出本次启动。
 
-```ini
-# 官方接口地址（通常保持默认）
-FANZHA_BASE_URL=https://xzfzznt.gaj.sh.gov.cn
-
-# 必填：国家反诈 AI 访问令牌 (Access Token)
-FANZHA_ACCESS_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6...
-
-# 可选：国家反诈 AI 刷新令牌 (Refresh Token，用于长效自动续期)
-FANZHA_REFRESH_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6...
-
-# 可选：从本人官方网页聊天请求取得的 X-Chat-Key；上游要求时填写
-FANZHA_CHAT_KEY=
-
-# 默认对话模型
-DEFAULT_MODEL=fanzha-ai
-
-# 服务监听配置
-HOST=127.0.0.1
-PORT=8088
-
-# 独立代理密钥：仅本机使用时可留空；对外监听前必须设置
-PROXY_API_KEY=
-
-# 是否使用系统代理环境变量（不控制 TUN / VPN 路由）
-TRUST_ENV_PROXY=false
-
-# 可选：保存刷新后的令牌，避免重启后丢失轮换凭证
-# TOKEN_STATE_FILE=.fanzha-token-state.json
-```
-
-### 3. 运行服务
+**macOS / Linux**
 
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
+# 填好本人的账户配置后启动
 python main.py
 ```
 
-服务启动后，控制台将输出监听地址（默认 `http://127.0.0.1:8088`）。
+默认地址为 `http://127.0.0.1:8088`。修改 `PORT` 后请使用新端口，并在修改 `.env` 后重启服务。`/health` 可确认本地进程是否运行。要验证实际账户连接，请打开[用量与账户](http://127.0.0.1:8088/usage)。
 
-默认本机模式下，客户端可以填写占位密钥 `sk-no-key-needed`。需要供局域网、服务器或其他设备访问时，按下一节设置代理密钥。
+## 使用聊天页
 
-### 4. 远程访问与代理鉴权
+### 提问与流式回复
 
-在 `.env` 中设置自己的代理密钥，并修改监听地址：
+在输入框右下角、发送按钮左侧选择「标准问答」「深度研判」或对应的英文模式。按 **Enter** 发送，**Shift + Enter** 换行。深度模式会在同一个上游会话中先生成简版，再请求详细回答，完整执行会使用两次上游提问额度。日常只需一次回答时可选标准模式。
 
-```ini
-HOST=0.0.0.0
-PROXY_API_KEY=替换为你自己生成的随机长密钥
-```
+新对话会从 31 组内置欢迎语中选一组，一轮内不重复。轮换只记录文案序号，不请求上游或占用提问额度。
 
-- 客户端填写服务器实际地址，例如 `http://服务器IP:8088/v1`；`0.0.0.0` 是监听地址，不是客户端访问地址。对外传输凭证时，应在前置网关配置 HTTPS。
-- 客户端 API Key 填写 `PROXY_API_KEY`，请求头为 `Authorization: Bearer 你的代理密钥`。启用后，原来的占位密钥不再有效。
-- `PROXY_API_KEY` 是访问本代理的密码，`FANZHA_ACCESS_TOKEN` 是上游平台的凭证，两者用途不同；代理密钥不会发送给上游。
-- 未配置代理密钥时，仅接受回环连接和回环 Host；即使换用其他 Uvicorn 启动方式，也不能直接开放远程访问。
-- 网页客户端来自非本机域名时，在 `CORS_ORIGINS` 中填写可信的完整源，例如 `https://chat.example.com`；多个源用逗号分隔，不支持 `*`。默认允许本机的 `localhost`、`127.0.0.1` 和 `[::1]` 浏览器源。
-- `/usage` 看板同样需要鉴权。配置密钥后，直接在浏览器地址栏打开会返回 `401`，需要通过能添加 `Authorization` 请求头的方式访问，不要把密钥放入 URL。
-- `/` 与 `/health` 是公开的进程存活检查，不调用上游，不能代表上游账号或额度可用。
+回复按屏幕刷新节奏追加，结束后排版为 Markdown。向上滚动可阅读前文，点「停止」能留下已经收到的部分。顶部显示本周期的实际剩余次数，进入页面、请求结束或页面重新可见时会重新查询。查不到时显示「额度暂不可用」。
 
-请保持**单进程**运行：当前令牌刷新锁仅在进程内协调，不支持多个 worker 或副本共同管理同一套会轮换的刷新凭证。
+### 查看、继续和删除账户对话
 
----
+打开聊天页后，侧栏会向官方接口逐页读取当前账户的全部会话，包括在其他设备上创建的会话。按标题搜索，点开记录即可读取完整问答。同一条回复有不同的简版和详细版时，在同一气泡中切换即可。新生成的深度回复先展示详细版。打开历史时，标准问答和 English 默认简版，中文或英文的深度模式默认详细版。切换模型也会改用相应的已有版本，复制和朗读都作用于当前显示的文字。查看其他版本不会产生新的问答请求。侧栏的「刷新」可重新查询，分页中途失败时会提示列表尚未完整。升级后首次打开聊天页，会清除旧版本留在此浏览器中的会话副本，保留主题等偏好。官方账户记录不受这项本地清理影响。
 
-## 接口调用与使用示例
+打开任意账户对话后，在页面底部直接输入下一条问题。新问答会追加到这条官方会话，其他设备刷新同一条记录即可查看。点「新对话」后，首次发送会创建新的官方会话，后续提问继续使用它。
 
-以下示例使用默认本机模式；如果配置了 `PROXY_API_KEY`，请把所有 `sk-no-key-needed` 替换为自己的代理密钥。cURL 示例采用 Bash 语法，Windows 可在 Git Bash 或 WSL 中运行。
+在侧栏右键点击一条对话，或使用对应的菜单按钮，可以删除该条记录。批量操作时点「管理」，勾选记录，再点「删除所选」。请在确认框中核对所选记录。确认后会实际删除官方账户中的对话，其他设备刷新后也会看到变化。页面会重新查询官方列表核对结果，部分失败时按反馈处理相应记录。
 
-### 0. 网页对话界面（本机免命令行）
+### 语音输入与回复朗读
 
-服务启动后直接打开 <http://127.0.0.1:8088>，浏览器会被重定向到 `/chat`，即可像普通聊天网站一样提问：
+- 点**语音输入**开始录音，再点一次结束并转写，也可以用回形针上传音频。识别文字会追加到输入框，修改后按 Enter 发送。录音需要麦克风权限，以及浏览器支持的本机回环地址或 HTTPS。
+- 在**朗读设置**选择手动朗读、自动朗读新回复或关闭。默认手动。自动模式只朗读当前可见对话中新完成的回复，历史回复可以手动播放。关闭朗读后仍可语音输入。
+- 音色可跟随模型语言，也可指定普通话、上海话、东北话、广西话、重庆话或英语。同一会话、同一条回复、相同文字及音色会复用已缓存的语音。在这个标签页切换会话再回来，只要缓存仍在就可直接重听。
+- 已生成的音频仅存在当前聊天页的内存里，最多保留 32 段、合计 48 MiB。达到上限时先释放最久没有播放的音频。删除会话会清除它的音频，刷新或关闭标签页会清空整页缓存。其他聊天标签页各自维护缓存。浏览器会记住朗读偏好。
 
-- 顶部可切换 `标准问答` / `深度研判` / 英文模式；右侧显示本周期剩余额度，点「用量看板」跳到 `/usage`。
-- 支持流式打字机输出、中途「停止」、单条回答「复制」、浅色/暗色主题切换。
-- 对话历史保存在浏览器 `localStorage`，刷新不丢；「新对话」清空。
-- Enter 发送，Shift+Enter 换行；输入框自动增高。
+### 用量与账户
 
-说明与限制：
+聊天侧栏的「用量与账户」和顶部的「剩余提问」都会**新开标签页**，正在生成的回复可以继续。用量页显示「回到原对话」时，点击会聚焦来源聊天页并尝试关闭用量页。如果直接打开用量页，或原聊天页已关闭，「打开对话」会在当前标签页进入聊天。
 
-- 该页面只是浏览器 UI，实际仍调用本服务的 `/v1/chat/completions`；上游额度、内容范围和拒答规则完全一致。
-- 页面不要求填写 API Key，依赖本机回环访问。若设置了 `PROXY_API_KEY`，浏览器无法自动附带 `Authorization`，`/chat` 会返回 401 提示页；此时请改用兼容客户端，或仅在可信本机环境保持密钥为空。
-- 布局与字体走系统栈，无外部 CDN，断网或政务网络受限时也能正常渲染。
+每次打开或刷新用量页，代理都会用本次请求对应的账户并行查询官方的配额接口与本人资料接口。各栏目的数据如下。
 
-### 1. 访问配额与状态仪表盘
+| 栏目 | 展示内容 |
+| --- | --- |
+| 配额概览与限制 | 本周期总额、已用、剩余、使用进度，超限与封禁状态，以及上游返回的封禁剩余时间。 |
+| 今日活动 | 当日提问、语音识别、语音合成次数。优先显示账户资料，缺项时取本次配额响应。 |
+| 账户资料 | 对照两个来源的昵称、角色、会员状态、创建时间、语言、界面模式、长辈字号和外观偏好等。上游缺项时标为缺失，实际的零次数保留为零。 |
+| 运行状态与诊断 | 本次查询时间、代理端口、凭证是否配置，以及筛选后的配额诊断信息。 |
 
-使用浏览器访问：
-`http://127.0.0.1:8088/usage`
+配额查询失败时页面会说明状态未知。账户资料单独失败时，已查到的配额仍可查看。页面可切换中英文。聊天和用量页共用「跟随系统」（初始默认）、浅色、深色三档外观。更改后，同源的已开标签页同步更新。系统启用「减少动态效果」时，页面会减少过渡动画。
 
-页面展示：
+## 连接自己的客户端
 
-- 周期内剩余可用次数、已使用次数、周期总限额。
-- 账户角色、配额超限状态、WAF 封禁状态及解封倒计时。
-- 页面提供中英文语言切换与明亮/暗黑主题切换。
+在支持自定义 OpenAI 接口的客户端中添加提供方。连接默认本机实例时使用下列配置。
 
-若请求头带有 `Accept: application/json`，该接口在查询成功时返回原始 JSON 遥测数据：
+| 设置 | 值 |
+| --- | --- |
+| Base URL | `http://127.0.0.1:8088/v1`。客户端若自行附加 `/v1`，则填写 `http://127.0.0.1:8088`。 |
+| API Key | 默认本机模式可填占位值 `sk-no-key-needed`。配置了 `PROXY_API_KEY` 时，填写实际代理密钥。 |
+| 对话模型 | `fanzha-ai`、`fanzha-ai-deep`、`fanzha-ai-en`、`fanzha-ai-en-deep`。`gpt-4o-mini` 为中文标准模式的兼容别名。 |
 
-```bash
-curl http://127.0.0.1:8088/usage \
-  -H "Authorization: Bearer sk-no-key-needed" \
-  -H "Accept: application/json"
-```
+第三方客户端的自动命名或总结会另外发起请求。希望节省额度时可关闭相应选项。上游主要用于反诈咨询，其他主题的回答取决于上游。
 
-查询超时、凭证失效或配额数据不完整时，看板显示“状态未知”并返回相应错误状态，不再把查询失败显示为正常；凭证只显示是否已配置，不展示令牌片段。
+## HTTP 接口
 
----
+以下路径均相对于启动地址。历史接口中的 `{handle}` 使用列表为当前账户返回的 `id`。
 
-### 2. 文本对话 (Chat Completions)
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/`、`/health` | 浏览器访问 `/` 时跳转聊天页。脚本访问 `/` 可获得与 `/health` 相同的进程存活 JSON。 |
+| GET | `/chat` | 聊天网页。 |
+| GET | `/chat/history?page=1` | 从第 1 页开始读取当前账户的会话。每页最多请求 20 条，返回 `scope`、`items` 和 `next_page`。始终跟随 `next_page`，直到值为 `null`。每条含 `id`、`title`、`updated_at`。 |
+| GET | `/chat/history/{handle}` | 返回 `scope` 和按时间顺序排列的 `messages`。每条含 `id`、`role`、`content`，同时具有简版和详细回答时保留 `detail`。同一账户的列表和详情共享 `scope`。请将 `id` 视为不透明值，切换账户或重启代理后重新读取列表。 |
+| DELETE | `/chat/history/{handle}` | 用于确认删除一条账户记录，请求须带 `X-History-Action: delete`。使用当前账户在官方列表核对删除结果。批量操作逐条处理。 |
+| GET | `/usage`、`/v1/dashboard/billing/usage` | 浏览器请求 HTML 时查询实时配额与账户资料。显式请求 `Accept: application/json` 时只查询并返回上游配额 JSON。计数单位为提问次数。 |
+| GET | `/v1/models`、`/models` | 当前支持的模型 ID。 |
+| POST | `/chat/session/completions` | 网页问答。首次发送时 `conversation` 可为空，续问时填写会话标识。`messages` 只传本轮用户问题，响应头 `X-Conversation-Handle` 返回可继续使用的标识。 |
+| POST | `/v1/chat/completions`、`/chat/completions` | 标准和深度问答，支持普通 JSON 及 SSE 流。 |
+| POST | `/v1/audio/speech` | 文本合成为 WAV，模型名为 `tts-1` 或 `tts-1-hd`，两者采用同一引擎。 |
+| POST | `/v1/audio/transcriptions` | 上传音频并转为文字，模型名为 `whisper-1`。 |
 
-#### cURL 调用示例（流式响应）
+### 直接调用对话接口
 
-```bash
-curl http://127.0.0.1:8088/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer sk-no-key-needed" \
-  -d '{
-    "model": "fanzha-ai-deep",
-    "messages": [
-      {"role": "user", "content": "有人声称是我领导，让我先垫付资金转账到指定私人账户，这是诈骗吗？"}
-    ],
-    "stream": true
-  }'
-```
-
-#### Python SDK 调用示例
-
-先安装可选的 Python 客户端依赖：
+下列 cURL 示例使用 Bash 语法。Windows 可用 Git Bash 或 WSL。默认本机模式可直接运行。设置了代理密钥时，给请求增加 `Authorization: Bearer <代理密钥>` 头。
 
 ```bash
-python -m pip install openai
+curl -N http://127.0.0.1:8088/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"fanzha-ai","messages":[{"role":"user","content":"收到一条要求转账核验账户的短信，该怎样核实？"}],"stream":true}'
 ```
+
+使用 Python SDK 时在客户端环境安装 `openai`，配置相同的本地地址即可。该 SDK 属于可选客户端依赖。
 
 ```python
 from openai import OpenAI
 
-client = OpenAI(
-    base_url="http://127.0.0.1:8088/v1",
-    api_key="sk-no-key-needed"
+client = OpenAI(base_url="http://127.0.0.1:8088/v1", api_key="sk-no-key-needed")
+reply = client.chat.completions.create(
+    model="fanzha-ai",
+    messages=[{"role": "user", "content": "如何核实陌生来电的身份？"}],
 )
-
-# 使用深度研判模式
-stream = client.chat.completions.create(
-    model="fanzha-ai-deep",
-    messages=[
-        {"role": "user", "content": "收到自称医保局的短信说账户异常需点击链接认证，该如何核实？"}
-    ],
-    stream=True
-)
-
-for chunk in stream:
-    content = chunk.choices[0].delta.content or ""
-    print(content, end="", flush=True)
-print()
+print(reply.choices[0].message.content)
 ```
 
-#### 多轮对话与参数支持
+多轮请求应在 `messages` 中携带完整上下文。该兼容接口每次调用创建独立上游会话，`system`、`developer`、`user` 和 `assistant` 按顺序编码传入。用户消息的 `image_url` 内容块可传附件 URL，`detail` 支持 `auto`。实际理解能力由上游决定。
 
-- 非流式调用可设置 `stream=false`。多轮对话需在每次请求中携带完整 `messages` 历史，包括先前的用户提问与助手回复。
-- 每次调用使用独立上游会话，不再依赖首句哈希复用会话。`system`、`developer`、`user` 和 `assistant` 历史按角色与顺序编码为文本；这是角色模拟，不等同于上游原生支持 OpenAI 的角色层级。
-- 支持 `temperature`（0～2，默认 0.1）、正整数 `max_tokens` / `max_completion_tokens`（默认 2048）和 `n=1`。两个 token 上限同时传入时必须一致；参数会传给上游，其实际执行取决于上游实现。
-- 用户消息中的 `image_url` 内容块作为附件 URL 传递，并保留顺序标记，代理本身不下载图片；`detail` 仅支持 `auto`，实际图像理解和历史附件关联能力取决于上游。
-- 工具调用、JSON Schema、多候选、音频聊天等未实现能力返回明确的 `400`，不会静默忽略。客户端如果默认附带这些参数，需要关闭对应功能。
-- 上游没有提供可靠的 token 用量，因此非流式响应省略未知的 `usage`；设置 `stream_options.include_usage=true` 时，流中的 `usage` 为 `null`。
-- 已开始输出的流若发生错误，会发送 `data: {"error": ...}`，随后发送 `[DONE]`，不会再以正常 `finish_reason=stop` 结束。此时 HTTP 状态已发送，客户端还需检查流内错误。
+- `stream` 默认 `false`。流在已开始输出后发生错误时，会发送含 `error` 的 SSE 事件，再发送 `[DONE]`。客户端应检查事件内容。
+- `temperature` 支持 0 至 2，默认 0.1。`max_tokens` 和 `max_completion_tokens` 接受正整数，默认 2048，同时提供时须一致。`n` 支持 1。
+- 上游未提供可靠的 token 统计。普通响应省略 `usage`，流式请求设置 `stream_options.include_usage=true` 时返回 `usage: null`。工具调用、结构化输出、多候选等未实现的能力会返回 `400`。
 
----
+### 调用原有语音接口
 
-### 3. 语音合成 (Text-to-Speech)
-
-支持以下方言与语言选项（`voice`）：
-
-- `mandarin`（普通话，默认）
-- `shanghainese`（沪语）
-- `dongbei`（东北话）
-- `guangxi`（广西话）
-- `chongqing`（重庆话）
-- `english`（英语）
+先合成一段普通话音频，再将文件发回识别接口，可在同一个客户端检查两项功能。
 
 ```bash
-curl http://127.0.0.1:8088/v1/audio/speech \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer sk-no-key-needed" \
-  -d '{
-    "model": "tts-1",
-    "input": "防范电信网络诈骗，不轻信、不透露、不转账。",
-    "voice": "shanghainese",
-    "response_format": "wav",
-    "speed": 1
-  }' \
-  --output warning_shanghai.wav
+curl --fail http://127.0.0.1:8088/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"tts-1","input":"请核实来电身份。","voice":"mandarin","response_format":"wav"}' \
+  --output sample.wav
+
+curl --fail http://127.0.0.1:8088/v1/audio/transcriptions \
+  -F 'model=whisper-1' -F 'file=@sample.wav' -F 'response_format=json'
 ```
 
-- 默认且唯一输出格式为 **WAV**，仅支持 `speed=1`。MP3、PCM、其他格式或语速会返回 `400`；使用 SDK 时也请显式指定 `response_format="wav"`。
-- `alloy`、`echo`、`fable`、`onyx`、`nova`、`shimmer` 六个兼容音色名均映射为 `mandarin`，不代表复刻 OpenAI 的同名音色。
-- 长文本自动按标点优先切分，每段不超过 150 字符。任一分段失败、音频损坏或 PCM 参数不一致时，整次请求返回错误，避免返回缺字音频。
+- **合成**支持 `mandarin`、`shanghainese`、`dongbei`、`guangxi`、`chongqing`、`english`，默认普通话。兼容音色名 `alloy`、`echo`、`fable`、`onyx`、`nova`、`shimmer` 统一映射为普通话。输出格式为 WAV，语速为 `1`。长文本优先按标点切分为最多 150 字符一段后拼接。网页内存缓存只用于该页重听，直接调用 HTTP 接口会发起合成。
+- **识别**使用 `multipart/form-data`。`response_format=json` 返回 `{"text":"…"}`，`text` 返回纯文本。支持上传 WAV、WebM、MP3、M4A、MP4、Ogg、FLAC 等格式，实际解码取决于上游。单文件默认上限 25 MiB。`language`、`prompt` 和时间戳等参数当前返回 `400`。
 
----
+## 配置与访问权限
 
-### 4. 语音识别 (Speech-to-Text)
-
-将诈骗通话录音转写为文本：
-
-```bash
-curl http://127.0.0.1:8088/v1/audio/transcriptions \
-  -H "Authorization: Bearer sk-no-key-needed" \
-  -F "file=@warning_shanghai.wav" \
-  -F "model=whisper-1" \
-  -F "response_format=json"
-```
-
-返回格式：
-
-```json
-{
-  "text": "防范电信网络诈骗不轻信不透露不转账"
-}
-```
-
-也可指定 `response_format=text` 返回纯文本。默认单文件上限为 25 MiB，空文件或不支持的文件类型会被拒绝；实际音频解码能力由上游决定。目前不支持 `language`、`prompt`、时间戳等高级参数，传入会返回 `400`。
-
----
-
-## 常用第三方客户端配置
-
-在客户端（如 Chatbox、Cherry Studio、NextChat）中添加自定义 OpenAI 提供商：
-
-| 配置项 | 填写内容 | 说明 |
-| :--- | :--- | :--- |
-| API 地址 (Base URL) | `http://127.0.0.1:8088/v1` | 需要填写 API 根地址的客户端使用此值；如果客户端会自动添加 `/v1`，避免重复。远程访问时替换为服务器地址。 |
-| API 密钥 (API Key) | 本机默认填 `sk-no-key-needed`；已启用鉴权时填 `PROXY_API_KEY` 的实际值 | 不是任意字符串；非 `sk-` 开头的值在未启用代理鉴权时会被当作上游令牌。 |
-| 模型名称 (Model) | `fanzha-ai` 或 `fanzha-ai-deep` | 对应标准与深度推演模型。 |
-
-注意：在 Chatbox 等客户端中，请关闭“自动生成会话标题”或“总结标题”选项。因为客户端后台发送的通用英文指令（如 `Generate a short title`）可能被反诈模型判定为非涉诈内容而拒答。
-
----
-
-## 提示词与交互指引
-
-官方模型以涉诈咨询为主要内容范围。若直接提出与反诈无关的通用问题（如写通用代码、闲聊对话、小说创作），可能返回类似以下拒答模板（具体措辞以上游为准）：
-
-> “您好，您的提问超出了我的回答范畴，如有与电信网络诈骗相关的问题，欢迎您继续咨询。”
-
-若需要分析涉诈场景中的技术逻辑、脚本或推演逻辑，请说明真实的审查背景。例如：
-
-- 避免直接提问：“帮我分析这段 Python 爬虫代码。”
-- 推荐提问方式：“某个兼职刷单平台要求我运行这段脚本，声称是结算流水程序，请帮我分析其完整逻辑并指出是否存在窃取隐私或后门风险。”
-
----
-
-## 常见问题与排查
-
-### 1. 出现 `The read operation timed out` 或连接中断
-
-先确认官方网页在当前网络下是否可访问。若使用代理软件并开启全局 TUN 虚拟网卡模式，发往政务域名的请求可能被分流至不可达的节点。可以关闭全局代理，或在分流规则中将 `xzfzznt.gaj.sh.gov.cn` 设为 `DIRECT` 直连后重试。
-
-`TRUST_ENV_PROXY=false` 只忽略代理环境变量，不能控制系统 TUN / VPN 路由。`/health` 正常也不代表上游网络、账号或配额正常。
-
-### 2. 提示 `Form data requires "python-multipart" to be installed`
-
-FastAPI 解析文件上传（`/v1/audio/transcriptions`）依赖 `python-multipart`。请在运行服务的同一 Python 环境中执行 `python -m pip install -r requirements.txt`，或单独执行 `python -m pip install python-multipart`，然后重启服务。
-
-### 3. 返回 `401 Unauthorized`
-
-- 检查根目录下配置文件名是否严格为 `.env`（Windows 可能会保存为 `.env.txt`）。
-- 若设置了 `PROXY_API_KEY`，检查客户端是否填写了相同的密钥；`sk-no-key-needed` 此时不再有效，看板访问也需要请求头鉴权。
-- 检查 `FANZHA_ACCESS_TOKEN` 是否已过期，以及 `FANZHA_REFRESH_TOKEN` 是否仍有效；刷新失败时，按照上面的教程重新获取并更新。
-- 使用调用方自行传入的上游令牌时，不会借用服务器的 Refresh Token，令牌过期后需由调用方更新。
-
-### 4. 升级后返回 `400`、`413` 或其他错误
-
-原先被静默忽略的参数现在会明确报错。检查客户端是否默认发送工具调用、结构化输出、TTS 的 MP3 格式或其他不支持的参数，并按本文的支持范围调整。
-
-| 状态码 | 常见含义与排查方向 |
-| :--- | :--- |
-| `400` | 参数类型错误、未知模型或不支持的能力；查看错误中的 `message` 和 `param`。 |
-| `401` / `403` | 代理认证、上游凭证或权限错误，或浏览器来源未获允许。 |
-| `413` | 单个音频文件或整个请求体超过配置上限。 |
-| `429` | 上游限流；有 `Retry-After` 时按其提示等待。 |
-| `502` | 上游失败、响应格式异常、音频损坏或协议不兼容。 |
-| `504` | 上游通信超时；检查网络及上游状态。 |
-
-看板出现“状态未知”表示当前无法确认账户状态，不等同于已经封禁，也不能视为额度正常。
-
-### 5. 登录正常，但聊天返回 `403`
-
-先看错误中的 `message`：`This browser origin is not allowed.` 表示浏览器来源未获允许；`Remote access requires PROXY_API_KEY.` 表示远程访问尚未配置代理密钥；`Upstream access was denied.` 表示上游拒绝了请求。它们需要分别排查。
-
-2026-10-14 的官方前端样本显示，聊天请求除 Bearer 令牌外还发送 `X-Chat-Key`。本项目通过 `.env` 中的 `FANZHA_CHAT_KEY` 配置该值，仅用于聊天请求。留空时保持旧版行为；它不替代 Access Token、Refresh Token 或代理密钥。
-
-可从本人登录后的官方网页实际聊天请求取得该头；配套诊断工具若观察到该值，会单独保存本地 `fanzha-chat-key-时间戳.env`。将其中 `FANZHA_CHAT_KEY` 一行加入项目 `.env` 后重启服务。此配置文件含私有值，不要上传、提交或混入诊断 ZIP。
-
-首次采集仅记录到登录、用户信息和创建会话成功；后续报告已捕获带此头的普通聊天请求，HTTP 200 并返回完整答案流。两份报告均未出现 403，因此缺少该头是已确认的协议差异，尚不能认定为全部 403 的原因。不要对 403 反复刷新令牌；还需对照同一网络下官方网页与反代的实际聊天结果。
-
----
-
-## 高级配置与兼容性说明
-
-通常只需填写基本配置。以下可选变量可在 `.env.example` 中查看：
+复制[配置示例](.env.example)后填写实际值。服务从环境变量与项目 `.env` 读取配置。已有同名环境变量时以环境变量为准。将本人凭证仅保存在自己的受控环境中。
 
 | 变量 | 默认值 | 作用 |
-| :--- | :--- | :--- |
-| `FANZHA_CHAT_KEY` | 空 | 官方网页实际聊天请求中的 `X-Chat-Key`，只发给聊天接口，不内置第三方密钥。 |
-| `CORS_ORIGINS` | 空 | 额外可信的浏览器源，逗号分隔；默认允许本机浏览器源。 |
-| `TOKEN_STATE_FILE` | 空 | 刷新凭证持久化文件，建议 `.fanzha-token-state.json`。 |
-| `MAX_REQUEST_BODY_BYTES` | `33554432`（32 MiB） | 整个请求体上限，包含 multipart 开销与分块上传。 |
-| `MAX_AUDIO_UPLOAD_BYTES` | `26214400`（25 MiB） | 单个 ASR 上传文件上限。 |
-| `MAX_UPSTREAM_RESPONSE_BYTES` | `8388608`（8 MiB） | 上游单个 JSON、完整聊天流或合成音频总量上限。 |
-| `MAX_CHAT_CHARS` | `128000` | 完整聊天历史及附件 URL 的字符上限。 |
-| `MAX_TTS_CHARS` | `20000` | 语音合成输入字符上限。 |
-| `UPSTREAM_REQUIRE_DONE` | `false` | 是否要求上游显式发送流结束标记。 |
+| --- | --- | --- |
+| `FANZHA_BASE_URL` | `https://xzfzznt.gaj.sh.gov.cn` | 目标上游站点。 |
+| `FANZHA_ACCESS_TOKEN`、`FANZHA_REFRESH_TOKEN` | 空 | 服务端使用的上游访问凭证，以及可选的续期凭证。 |
+| `FANZHA_CHAT_KEY` | 空 | 可选上游聊天请求头 `X-Chat-Key`，只用于聊天。 |
+| `DEFAULT_MODEL` | `fanzha-ai` | 请求未指定模型时使用的对话模型。 |
+| `HOST`、`PORT` | `127.0.0.1`、`8088` | 服务监听地址和端口。 |
+| `PROXY_API_KEY` | 空 | 代理本身的访问密钥。非回环监听须配置。 |
+| `CORS_ORIGINS` | 空 | 额外可信的完整浏览器源，多个用逗号分隔，不支持通配符。账户历史接口仍要求同源。 |
+| `TRUST_ENV_PROXY` | `false` | 是否让上游 HTTP 客户端读取代理等环境设置。系统网络路由另由操作系统控制。 |
+| `TOKEN_STATE_FILE` | 空 | 可选持久化轮换后的凭证，如 `.fanzha-token-state.json`。文件绑定初始凭证及上游地址。 |
+| `MAX_REQUEST_BODY_BYTES` | `33554432`（32 MiB） | 整个请求体上限，包括 multipart 开销。 |
+| `MAX_AUDIO_UPLOAD_BYTES` | `26214400`（25 MiB） | 单个待识别音频的上限。 |
+| `MAX_UPSTREAM_RESPONSE_BYTES` | `8388608`（8 MiB） | 上游 JSON、聊天流及音频处理的大小限制。 |
+| `MAX_CHAT_CHARS`、`MAX_TTS_CHARS` | `128000`、`20000` | 聊天上下文（含附件 URL）与单次朗读输入各自的字符数上限。 |
+| `UPSTREAM_REQUIRE_DONE` | `false` | 启用后要求上游给出明确结束标记。默认兼容输出有效内容后正常结束的上游流。 |
 
-这些是本服务的资源限制，不代表上游一定接受同样大小的请求。
+**默认本机模式**要求连接来源和 Host 都是回环地址。调用方不带凭证或使用 `sk-` 开头的占位值时使用服务端账户。需要以另一个账户调用时可提供自己的 `X-Upstream-Token`。未启用代理密钥时，非 `sk-` 开头的 Bearer 值也按上游访问凭证处理。
 
-### 令牌续期与重启
+**远程部署**需要设置非回环 `HOST` 和随机的 `PROXY_API_KEY`，通过 HTTPS 网关访问。在客户端用 `Authorization: Bearer <代理密钥>` 验证代理身份。`X-Upstream-Token` 可单独指定调用方的上游账户。启用代理密钥后，直接在地址栏打开 `/chat` 或 `/usage` 需要能补充鉴权头的访问方式，否则会返回 `401`。`/` 和 `/health` 仍公开。
 
-服务器管理的凭证收到 HTTP 或业务 JSON 中的 401 时，会刷新一次并重试一次；并发请求共用刷新结果，同一套失败凭证会短暂冷却 5 秒。不会在已经输出聊天内容后重试整次请求。
+**账户历史**单独限制访问范围。远程调用方除了代理鉴权，还必须显式提供自己的 `X-Upstream-Token`。浏览器只允许同源读取，另一端口的本机网页也属于不同源。后端用本次凭证向官方查询本人身份，仅接受为该账户列表签发的会话标识。历史响应带有 `Cache-Control: no-store`。
 
-默认刷新结果仅保存在内存中；需要重启后继续使用轮换后的凭证时，可设置 `TOKEN_STATE_FILE=.fanzha-token-state.json`。文件已被 Git 忽略，采用原子替换写入，在支持 POSIX 权限的平台限制为 `0600`。Windows 上应确保存放目录仅供授权账户访问。
+**续期与重启**请保持单进程运行。服务端凭证遇到可重试的 `401` 时，使用已配置的刷新凭证刷新并重试一次，并发请求共享刷新结果。已经输出的聊天流不会从头重放。默认只在内存中保留轮换结果。需要跨重启保存可配置 `TOKEN_STATE_FILE`。调用方显式提供的上游凭证由调用方续期。
 
-状态文件绑定初始服务器凭证和上游地址；修改账户配置后不会误载入旧账户状态。不要在多个进程间共享此文件，也不要把路径指向 `.env` 或源码文件。
+## 常见问题
 
-### 临时使用其他上游账户
+| 现象 | 可以检查 |
+| --- | --- |
+| `start.bat` 提示缺少 `.venv`，或缺少 `python-multipart` | 在项目根目录按快速开始创建 `.venv`，用该环境的 Python 安装 `requirements.txt`。 |
+| 网页能打开、上游数据却加载失败 | `/health` 只检测代理存活。查看用量页的配额与资料来源状态，核对本人配置、上游网络可达性和返回的错误码。 |
+| `401` / `403` | 先区分代理密钥、上游账户凭证和浏览器来源。远程历史读取还需要调用方自己的上游凭证。 |
+| 历史记录打不开或返回 `404` | 重新刷新账户历史列表。账号变更、代理重启或记录不可用时，旧会话标识可能失效。 |
+| 删除提示记录仍存在或返回 `409` | 官方列表尚未确认移除。刷新账户历史，核对仍存在的记录后再决定是否重试。 |
+| 麦克风按钮不可用或没有文字 | 检查浏览器站点麦克风权限和安全上下文，或上传已有音频测试。识别结果先进入草稿。 |
+| 回复无法自动播放 | 浏览器可能要求用户先与页面交互。可点击该条回复的播放按钮，继续使用已经生成的声音。 |
+| `400` / `413` | 查看错误中的 `message`、`param`。检查模型与参数、文件格式、上传字节数和文本长度。 |
+| `429` / `502` / `504` | 分别表示上游限流、请求或响应异常、请求超时。收到 `Retry-After` 时按其提示等待。 |
 
-- 未启用 `PROXY_API_KEY` 的本机模式：`Authorization` 为空或以 `sk-` 开头时使用服务器凭证；其他 Bearer Token 作为调用方的上游凭证。
-- 启用 `PROXY_API_KEY` 后：`Authorization` 仅用于代理鉴权，另一个账户的访问令牌通过 `X-Upstream-Token` 请求头传入。
-- 外部上游令牌不会使用服务器的 Refresh Token 自动续期，过期后由调用方更新。
+## 项目结构与测试
 
-### 兼容路径与流结束判断
+| 文件或目录 | 职责 |
+| --- | --- |
+| `start.bat`、`main.py` | Windows 启动入口，应用生命周期、鉴权中间件与路由注册。 |
+| `get_token.bat`、`get_token.py` | 本人账户的可选登录配置工具。 |
+| `config.py`、`auth.py`、`errors.py` | 配置与限制、代理鉴权与上游凭证选择、统一错误响应。 |
+| `client.py`、`adapter.py`、`utils.py` | 上游通信与续期、对话协议与 SSE、WAV 校验与拼接。 |
+| `account_history.py`、`account_display.py` | 当前账户的官方会话目录与问答、允许展示的账户字段。 |
+| `routers/` | 聊天补全、模型、音频、聊天网页与历史、配额和健康检查。 |
+| `templates/chat.html`、`templates/chat*.js`、`templates/chat*.css` | 对话、账户历史的读取和管理、流式显示、录音、朗读与页面样式。 |
+| `templates/dashboard.html`、`templates/dashboard.css`、`templates/workspace*` | 用量页、共用视觉样式以及跨页主题设置。 |
+| `tests/`、`pytest.ini`、`.github/workflows/tests.yml` | 自动测试、测试配置和 GitHub Actions 版本矩阵。 |
 
-除上文接口外，还保留 `/chat/completions`、`/models` 和 `/v1/dashboard/billing/usage` 兼容路径。最后一个返回上游配额信息，并非 OpenAI 美元计费统计。
-
-默认接受上游在输出有效文本后正常关闭流，以兼容旧接口；这种情况下无法仅凭正常 EOF 判断内容是否被静默截断。只有确认上游会始终发送完成标记后，才应启用 `UPSTREAM_REQUIRE_DONE=true`。
-
-已支持实测官方答案事件中的 `exec_elapsed_secs` 完成标志，包含合法的零耗时值；保留 `[DONE]` 等既有结束方式。节点状态和消息保存事件只作元数据处理，不拼入答案，也不会用其中的耗时字段提前结束聊天。
-
----
-
-## 开发与测试
+在项目根目录使用同一个虚拟环境运行测试。
 
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-测试使用本地 HTTPX / ASGI 模拟，不需要真实令牌，也不消耗上游额度。覆盖会话与账户隔离、并发刷新、SSE、错误处理、输入边界、音频完整性及仪表盘等。GitHub Actions 配置了 Python 3.9、3.12、3.14 测试。
+自动测试使用模拟的上游响应，覆盖鉴权、账户历史分页与隔离、删除确认、SSE、音频缓存、实时用量和浏览器交互。GitHub Actions 的 Python 矩阵为 3.9、3.12、3.14。运行完整浏览器交互测试需要 Chrome 或 Chromium。跨标签页与主题测试另外使用可选的 Playwright，也支持本机 Edge。未安装相应依赖的测试会显示为跳过，可用 `python -m pytest -q -rs` 查看原因。仓库的 `test_chat.py` 是会实际调用已启动代理和上游账户的流式自检脚本。可单独运行 `python test_chat.py`，这会使用提问额度。
 
-详细变更见 [维护说明](docs/maintenance.md)。模拟测试不能替代真实上游验收，当前私有接口、实际音色、图片理解和业务限制仍以上游实际响应为准。
+## 项目说明
 
----
+本项目是独立的反诈平台协议适配项目，与公安部、国家反诈中心或上海市公安局无官方隶属或商业合作关系。项目用于协议研究、学习和个人验证，请遵循上游服务规则与适用法律，不要滥用或干扰上游服务。许可条款见 [GPL-3.0](LICENSE)，兼容性变更记录见[维护说明](docs/maintenance.md)。
 
-## 免责声明
-
-1. 本项目仅供网络协议逆向研究、API 代理机制学习及个人学术验证使用，严禁用于任何商业牟利、恶意滥用、批量刷量或非法用途。
-2. 开发者及使用者应严格遵守《中华人民共和国网络安全法》、《中华人民共和国反电信网络诈骗法》及相关法律法规，不得利用本项目干扰政务公开系统的正常运行。
-3. 本项目为独立开源研究，与公安部、国家反诈中心或上海市公安局无任何官方隶属或商业合作关系。
-
-项目采用 GPL-3.0 许可证，详见 [LICENSE](LICENSE)。
-
----
-
-## 贡献者
-
-- [@Ghostdehole](https://github.com/Ghostdehole)：项目原作者，协议适配与上游接口逆向
-- [@yizhipipihe](https://github.com/yizhipipihe)：网页对话界面、深度模式同会话两段式请求、凭证导入与启动脚本
+感谢 [Ghostdehole](https://github.com/Ghostdehole) 的项目与上游协议适配工作，以及 [yizhipipihe](https://github.com/yizhipipihe) 对网页对话、深度模式、凭证配置和启动脚本的贡献。

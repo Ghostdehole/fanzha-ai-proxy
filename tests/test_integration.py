@@ -47,6 +47,9 @@ async def test_audio_and_dashboard_through_real_authenticated_app(override):
             assert request.headers["content-type"].startswith("multipart/form-data;")
             assert audio in await request.aread()
             data = "Recognized speech"
+        elif path == "/api/v1/user/me":
+            data = {"nickname": "Current account fixture", "qa_today": 0, "isVip": False,
+                    "account_id": "private-identifier"}
         else:
             assert path == "/api/v1/conversations/usage"
             data = {"remaining": 15, "used": 5, "limit": 20,
@@ -80,6 +83,8 @@ async def test_audio_and_dashboard_through_real_authenticated_app(override):
             assert dashboard.headers["content-type"].startswith("text/html")
             assert 'data-state="normal"' in dashboard.text
             assert 'id="metric-remaining-val" class="metric-value">15<' in dashboard.text
+            assert "Current account fixture" in dashboard.text
+            assert "private-identifier" not in dashboard.text
             assert "Content-Security-Policy" in dashboard.headers
             for credential in (cfg.proxy_api_key, cfg.access_token, override):
                 if credential:
@@ -92,7 +97,8 @@ async def test_audio_and_dashboard_through_real_authenticated_app(override):
             assert usage.json()["data"]["remaining"] == 15
             assert usage.headers["cache-control"] == "no-store"
 
-    assert len(observed) == 4
+    assert len(observed) == 5
+    assert [path for path, _ in observed].count("/api/v1/user/me") == 1
     assert {authorization for _, authorization in observed} == {
         "Bearer " + (override if override is not None else cfg.access_token)
     }

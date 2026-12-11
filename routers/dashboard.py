@@ -1,5 +1,6 @@
 """Quota dashboard with explicit unavailable states and safe HTML rendering."""
 
+import asyncio
 import html
 import json
 import math
@@ -12,6 +13,7 @@ from typing import Any, Dict, Optional, Tuple
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+from account_display import PROFILE_FIELDS, public_profile
 from auth import get_upstream_token
 from config import config, logger
 from errors import APIError
@@ -19,6 +21,27 @@ from errors import APIError
 router = APIRouter(tags=["Dashboard"])
 TEMPLATE_PATH = Path(__file__).resolve().parent.parent / "templates" / "dashboard.html"
 _MAX_QUOTA_VALUE = (1 << 53) - 1
+_PRIVATE_KEY = re.compile(
+    r"token|secret|auth|session|credential|password|passwd|cookie|signature|apikey|"
+    r"email|mail|phone|mobile|avatar|permission|privilege|address|contact|account|user|"
+    r"identity|identifier|uuid|userid|device|fingerprint|serial|trace|requestid|"
+    r"nickname|fullname|realname|surname|licen[cs]e|certificate|openid|unionid|tenant|ipaddress|"
+    r"ssn|passport|postal|latitude|longitude|telnumber|telno|uidmap|"
+    r"(?:employee|staff|customer|member)(?:number|no$|id)"
+)
+_METRIC_UNITS = frozenset("""
+    count counts quota quotas limit limits remaining used left consumed total capacity
+    requests queries questions messages calls retries successes failures bytes size ttl duration
+    latency seconds milliseconds minutes hours percent percentage utilization
+""".split())
+_DIAGNOSTIC_WORDS = frozenset("""
+    ok success successful successfully active inactive enabled disabled normal available unavailable
+    valid invalid quota usage query queries request requests cycle period limit limits reached exceeded
+    remaining used current daily weekly monthly yearly annual day week month year hourly hour unlimited
+    free trial starter standard basic plus pro premium vip enterprise paid default tier plan rate
+    retrieval retrieved completed returned reset pending blocked banned exhausted healthy ready
+    account is has been the this for of and in per no data status good billing within
+""".split())
 
 
 def _quota_number(value: Any) -> Optional[float]:
@@ -57,19 +80,92 @@ def _display_number(value: Any) -> str:
     return format(number, ".15g") if isinstance(number, float) else str(number)
 
 
-def _json_for_display(value: Any) -> Any:
-    """Keep diagnostics JSON readable even if an upstream sends NaN/Infinity."""
-    if isinstance(value, dict):
-        return {str(key): _json_for_display(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_for_display(item) for item in value]
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    return value
+def _profile_cell(value: Any, missing: str) -> str:
+    if isinstance(value, bool):
+        return '<td data-i18n="yes">Yes</td>' if value else '<td data-i18n="no">No</td>'
+    return "<td>" + (html.escape(str(value), quote=True) if value is not None else missing) + "</td>"
+
+
+def _profile_rows(usage: Dict[str, Any], account: Dict[str, Any]) -> str:
+    rows = []
+    for key, english, chinese, _ in PROFILE_FIELDS:
+        missing = "UNKNOWN" if key == "role" else "—"
+        # Keys and labels come exclusively from PROFILE_FIELDS.
+        rows.append(
+            f'<tr data-profile-key="{key}">'
+            f'<th scope="row"><span data-en="{english}" data-zh="{chinese}">{english}</span>'
+            f'<small>{key}</small></th>{_profile_cell(usage.get(key), missing)}'
+            f'{_profile_cell(account.get(key), "—")}</tr>'
+        )
+    return "\n".join(rows)
+
+
+def _diagnostic_extras(source: dict, excluded: set, budget: list) -> dict:
+    """Keep additional bounded telemetry, never echo arbitrary text or identifiers."""
+    def visit(value, field, depth, *, list_item=False):
+        key = re.sub("[_-]", "", field.lower())
+        if isinstance(value, (dict, list)):
+            if depth >= 5:
+                return "[truncated]"
+            if isinstance(value, dict):
+                return fields(value, set(), depth + 1, key)
+            items = []
+            for item in value:
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                items.append(visit(item, field, depth + 1, list_item=True))
+            return items
+        if value is None or isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            # Require an explicit metric/unit; unknown numbers can be short IDs.
+            # A plural object list (e.g. "requests") can contain raw record IDs.
+            words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field).lower()
+            words = re.sub(r"(?:[_-]per)?[_-](?:day|week|month|hour|minute|second|today)$", "", words)
+            unit = re.split(r"[_-]", words)[-1]
+            if unit in _METRIC_UNITS and (not list_item or unit == "counts"):
+                if 0 <= value < 10**10 and math.isfinite(value):
+                    return value
+            return "[redacted]"
+        if not isinstance(value, str) or len(value) > 120:
+            return "[redacted]"
+        if key in {"status", "message", "msg", "plan", "tier", "period", "name", "unit", "type", "cycle"}:
+            words = re.split(r"[ ._/-]+", value.strip(" .").lower())
+            if words and all(word in _DIAGNOSTIC_WORDS for word in words):
+                return value
+            if value in {"成功", "操作成功", "查询成功", "正常", "已启用", "每日", "每周", "每月", "标准", "免费"}:
+                return value
+        if key == "period" and re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", value):
+            return value
+        if (key == "period" or key.endswith(("date", "time", "start", "end", "at"))) and re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?", value
+        ):
+            return value
+        return "[redacted]"
+
+    def fields(mapping, skip, depth, parent):
+        result = {}
+        for key, value in mapping.items():
+            if budget[0] <= 0:
+                break
+            budget[0] -= 1
+            if key in skip or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,39}", key):
+                continue
+            normalized = re.sub("[_-]", "", key.lower())
+            if (_PRIVATE_KEY.search(normalized) or normalized in {"ip", "key", "tel", "name", "id", "uid", "url"}
+                    or normalized.endswith(("id", "key", "url", "name"))):
+                if not (normalized == "name" and parent in {"plan", "period", "tier"}):
+                    continue
+            result[key] = visit(value, key, depth)
+        return result
+
+    return fields(source, excluded, 0, "")
 
 
 def render_dashboard_html(
-    raw_json: Dict[str, Any], token: Optional[str], *, error: Optional[str] = None, nonce: str = "", port: Optional[int] = None
+    raw_json: Dict[str, Any], token: Optional[str], *, error: Optional[str] = None,
+    nonce: str = "", port: Optional[int] = None, account: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render telemetry without putting untrusted text into executable contexts.
 
@@ -91,21 +187,42 @@ def render_dashboard_html(
     percentage = 0
     if known and data["limit"] > 0:
         percentage = 100 if data["used"] >= data["limit"] else int(data["used"] / data["limit"] * 100)
-    role = data.get("role")
-    role = role if isinstance(role, str) and role else "UNKNOWN"
+    profile = public_profile(data) if known else {}
+    if known:
+        preview = {"code": raw_json["code"]} if "code" in raw_json else {}
+        preview["data"] = {key: data[key] for key in ("remaining", "used", "limit", "exceeded", "banned", "ban_ttl") if key in data}
+        preview["data"].update(profile)
+        budget = [192]
+        preview["data"].update(_diagnostic_extras(data, set(preview["data"]) | {entry[0] for entry in PROFILE_FIELDS}, budget))
+        preview.update(_diagnostic_extras(raw_json, {"code", "data"}, budget))
+    else:
+        preview = {"error": {"message": error}}
+        # Preserve the proxy's own normalized HTTP error details.
+        if isinstance(raw_json, dict) and isinstance(raw_json.get("error"), dict):
+            details = raw_json["error"]
+            for key in ("code", "type", "param"):
+                if type(details.get(key)) in (int, str, type(None)) and key in details:
+                    preview["error"][key] = details[key]
+    current_profile = public_profile(account)
+    daily_counts = {key: _display_number(current_profile.get(key, profile.get(key)))
+                    for key in ("qa_today", "voice_asr_today", "voice_tts_today")}
     values = {
+        "today_questions": daily_counts["qa_today"],
+        "today_asr": daily_counts["voice_asr_today"],
+        "today_tts": daily_counts["voice_tts_today"],
+        "profile_hidden": "" if account is None else "hidden",
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "remaining": _display_number(data.get("remaining")) if known else "—",
         "used": _display_number(data.get("used")) if known else "—",
         "limit": _display_number(data.get("limit")) if known else "—",
         "percentage": str(percentage),
         "percentage_label": f"{percentage}%" if known else "—",
-        "role": role,
         "exceeded": str(data["exceeded"]).lower() if known else "unknown",
         "banned": str(data["banned"]).lower() if known else "unknown",
         "ban_ttl": _display_number(data.get("ban_ttl")) if known else "—",
         "token_status_key": "credentialConfigured" if token else "credentialMissing",
         "token_status": "Configured" if token else "Not configured",
-        "pretty_json": json.dumps(_json_for_display(raw_json), indent=2, ensure_ascii=False, allow_nan=False),
+        "pretty_json": json.dumps(preview, indent=2, ensure_ascii=False, allow_nan=False),
         "port": str(config.port if port is None else port),
         "state": state,
         "status_key": {"normal": "statusNormal", "banned": "statusBanned", "exceeded": "statusExceeded", "unknown": "statusUnknown"}[state],
@@ -115,6 +232,12 @@ def render_dashboard_html(
         "nonce": nonce,
     }
     escaped = {key: html.escape(value, quote=True) for key, value in values.items()}
+    escaped["profile_rows"] = _profile_rows(profile, current_profile)
+    escaped["workspace_theme"] = (TEMPLATE_PATH.parent / "workspace-theme.js").read_text(encoding="utf-8")
+    escaped["dashboard_css"] = "\n".join(
+        (TEMPLATE_PATH.parent / name).read_text(encoding="utf-8")
+        for name in ("workspace.css", "dashboard.css")
+    )
     template = TEMPLATE_PATH.read_text(encoding="utf-8")
     # One pass prevents user-supplied {{placeholders}} from being expanded later.
     return re.sub(r"\{\{([a-z_]+)\}\}", lambda match: escaped.get(match.group(1), match.group(0)), template)
@@ -154,9 +277,10 @@ def accepts_html(accept: str, *, explicit: bool = False) -> bool:
 
 
 def _response_headers(nonce: Optional[str] = None) -> Dict[str, str]:
-    headers = {"Cache-Control": "no-store", "Vary": "Accept, Authorization", "X-Content-Type-Options": "nosniff"}
+    headers = {"Cache-Control": "no-store", "Vary": "Accept, Authorization, X-Upstream-Token", "X-Content-Type-Options": "nosniff"}
     if nonce:
         headers.update({
+            "Cross-Origin-Opener-Policy": "same-origin",
             "Content-Security-Policy": (
                 "default-src 'none'; "
                 f"script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
@@ -186,27 +310,55 @@ async def root(request: Request):
     return response
 
 
-@router.get("/usage")
-@router.get("/v1/dashboard/billing/usage")
-async def check_usage(request: Request):
-    """Return successful upstream telemetry or an error with its real HTTP status."""
-    service = request.app.state.service
-    show_html = accepts_html(request.headers.get("accept", ""))
-    token = None
-    error = None
+async def _query_usage(service, token):
     try:
-        token = get_upstream_token(request, service)
         raw_res = await service.fetch_usage(token)
         if not _usage_data(raw_res)[1]:
             raise APIError("Upstream returned incomplete or invalid quota data.", status_code=502)
         # Validate the full JSON value too: extra fields must not cause an
         # uncaught JSONResponse error (NaN, surrogates or excessive nesting).
         json.dumps(raw_res, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return raw_res, None
+    except APIError as exc:
+        return exc.as_dict(), exc
+    except Exception:
+        logger.error("Quota query failed unexpectedly.")
+        error = APIError("Unable to retrieve upstream quota data.", status_code=502)
+        return error.as_dict(), error
+
+
+async def _query_profile(service, token):
+    try:
+        values = await service.fetch_profile(token)
+        return values if isinstance(values, dict) else None
+    except APIError:
+        return None
+    except Exception:
+        logger.error("Account profile query failed unexpectedly.")
+        return None
+
+
+@router.get("/usage")
+@router.get("/v1/dashboard/billing/usage")
+async def check_usage(request: Request):
+    """Fetch both live sources for browsers and preserve the JSON quota contract."""
+    service = request.app.state.service
+    show_html = accepts_html(request.headers.get("accept", ""))
+    account = None
+    token = None
+    try:
+        token = get_upstream_token(request, service)
+        if show_html:
+            (raw_res, error), account = await asyncio.gather(
+                _query_usage(service, token), _query_profile(service, token)
+            )
+        else:
+            raw_res, error = await _query_usage(service, token)
     except APIError as exc:
         error = exc
         raw_res = exc.as_dict()
     except Exception:
-        logger.error("Quota query failed unexpectedly.")
+        logger.error("Dashboard request failed unexpectedly.")
         error = APIError("Unable to retrieve upstream quota data.", status_code=502)
         raw_res = error.as_dict()
 
@@ -217,7 +369,7 @@ async def check_usage(request: Request):
         active_token = token if token is not None else getattr(service, "access_token", "")
         error_message = raw_res["error"]["message"] if error else None
         port = getattr(getattr(service, "cfg", None), "port", config.port)
-        content = render_dashboard_html(raw_res, active_token, error=error_message, nonce=nonce, port=port)
+        content = render_dashboard_html(raw_res, active_token, error=error_message, nonce=nonce, port=port, account=account)
         headers = dict(getattr(error, "headers", None) or {})
         headers.update(_response_headers(nonce))
         return HTMLResponse(content=content, status_code=status_code, headers=headers)

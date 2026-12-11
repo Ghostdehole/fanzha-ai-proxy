@@ -13,6 +13,28 @@ from client import AntiFraudClient
 from errors import APIError
 
 
+@pytest.mark.asyncio
+async def test_live_profile_uses_current_account_and_returns_only_display_fields():
+    seen = []
+
+    def upstream(request):
+        assert request.method == "GET" and request.url.path == "/api/v1/user/me"
+        assert "no-cache" in request.headers["cache-control"]
+        seen.append(request.headers["authorization"])
+        return httpx.Response(200, json={"data": {
+            "nickname": "示例用户", "qa_today": len(seen), "voice_asr_today": 0,
+            "email": "user@example.invalid", "userBtnPermission": ["example"], "accessToken": "private",
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as http:
+        client = AntiFraudClient(config(), http)
+        for count, token in enumerate(("demo-a", "demo-b"), start=1):
+            assert await client.fetch_profile(token) == {
+                "nickname": "示例用户", "qa_today": count, "voice_asr_today": 0,
+            }
+    assert seen == ["Bearer demo-a", "Bearer demo-b"]
+
+
 def config(**overrides):
     values = dict(base_url="https://upstream.test", access_token="old-token",
                   refresh_token="refresh-token", token_state_file="",

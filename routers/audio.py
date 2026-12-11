@@ -74,8 +74,8 @@ async def transcribe_audio(
 
         text = await service.transcribe_audio(bytes(content), filename or "audio", content_type, token)
         if response_format == "text":
-            return PlainTextResponse(content=text)
-        return JSONResponse(content={"text": text})
+            return PlainTextResponse(content=text, headers={"Cache-Control": "no-store"})
+        return JSONResponse(content={"text": text}, headers={"Cache-Control": "no-store"})
     except APIError as exc:
         return exc.response()
     except Exception as exc:
@@ -121,7 +121,7 @@ async def text_to_speech(request: Request):
         audio_bytes = await service.synthesize_speech(input_text.strip(), token, voice)
         if not audio_bytes:
             raise APIError("TTS synthesis returned empty audio.", status_code=502)
-        return Response(content=audio_bytes, media_type="audio/wav")
+        return Response(content=audio_bytes, media_type="audio/wav", headers={"Cache-Control": "no-store"})
     except APIError as exc:
         return exc.response()
     except Exception as exc:
