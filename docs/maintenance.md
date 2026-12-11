@@ -53,3 +53,26 @@
 - 不自动重放已产生文本的聊天，也不针对普通网络失败/限流无限重试。
 - 仅支持单进程管理同一套轮换凭证；未实现分布式刷新锁或多副本协调。
 - 上游接口是否仍可用、实际模型质量、额度规则和音频/图片解码能力不由模拟测试证明。
+
+## 本地补丁（2026-12-05）：深度模式改为同会话两步请求
+
+- 现象：`fanzha-ai-deep` / `fanzha-ai-en-deep` 单轮调用只返回「请先获取简版回答后，再查看详细回答」；带助手历史调用返回 502。
+- 原因：上游 `answer_mode=detailed` + `params.special_type=xxhd` 是对**同一会话中已有简版回答**的二次展开；代理每次请求新建会话，因此没有可展开对象。
+- 深度模式在同一 `session_id` 先取简版、再取详情。两个阶段都按 SSE 帧解析并执行 `MAX_UPSTREAM_RESPONSE_BYTES` 限制。简版读取到 EOF 且通过校验后才请求详情，第一阶段的失败会直接传给客户端。
+- 成功的深度请求包含两次问答，耗时和扣额取决于上游。标准模式只发一次问答。
+- 验证：`fanzha-ai` 标准模式 200 正常；`fanzha-ai-deep` 流式 200，返回真实研判正文（非提示语），`finish_reason=stop`。
+
+## 本地新增（2026-12-05）：浏览器对话页 `/chat`
+
+- 新增 `templates/chat.html` 与 `routers/webchat.py`；`main.py` 注册 `webchat_router`。
+- `GET /chat`：经 `check_proxy_access` 鉴权后返回页面，使用一次性 nonce 的 CSP（`script-src`/`style-src` 均限 nonce，`connect-src 'self'`），不引入任何外部 CDN。
+- `GET /` 在客户端明确接受并优先选择 HTML 时跳转 `/chat`。普通 curl、监控探针和首选 JSON 的客户端收到 JSON 存活信息。
+- 页面能力：模型切换、SSE 流式渲染、停止/复制、Markdown 轻量渲染（先转义后处理行内语法，杜绝 HTML 注入）、`localStorage` 历史、主题切换、`/usage` 配额徽标。
+- `/usage` 看板新增「Chat」入口链接；看板 i18n 字典未含 `chatBtn` 时保留原文，不影响现有语言切换。
+- 鉴权：启用 `PROXY_API_KEY` 时浏览器无法附带请求头，`/chat` 返回专门的 401 说明页，不泄露令牌信息。
+- 验证：Playwright（Edge headless）实测首屏渲染、真实对话流式回答、配额读取、刷新恢复历史、暗色主题，控制台无报错。
+
+## 上游错误和凭证更新
+
+- 建会话、简版或详情返回 403 时直接传回拒绝状态。上游限流时返回 429，并保留可用的 `Retry-After`。
+- 凭证导入使用专用浏览器配置，只接受官方 HTTPS 来源。访问令牌、刷新令牌和可选聊天密钥作为一组原子替换。未取得的可选值清空，避免混用账号。
