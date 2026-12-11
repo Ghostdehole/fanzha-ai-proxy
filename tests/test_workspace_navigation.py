@@ -168,27 +168,42 @@ def test_composer_model_and_voice_controls_fit_together(workspace_pages):
     page.emulate_media(reduced_motion="reduce")
     page.goto(origin + "/chat")
     model = page.get_by_label("选择对话模型")
-    for width in (320, 390, 800, 1440):
+    # 300px also covers the space left on a 320px window with a classic scrollbar.
+    for width in (300, 320, 390, 800, 1440):
         page.set_viewport_size({"width": width, "height": 844})
         for choice in ("fanzha-ai", "fanzha-ai-en", "fanzha-ai-deep", "fanzha-ai-en-deep"):
             model.select_option(choice)
-            assert model.evaluate("""select => {
-                const box = element => element.getBoundingClientRect();
+            layout = model.evaluate("""select => {
+                const box = element => element.getBoundingClientRect().toJSON();
                 const composer = box(select.closest(".composer"));
                 const tools = box(select.parentElement);
-                const controls = ["#voice-upload","#voice-record","#readSettings summary","#model","#send"]
-                    .map(selector => box(document.querySelector(selector)));
+                const selectors = ["#voice-upload","#voice-record","#readSettings summary","#model","#send"];
+                const controls = selectors.map(selector => box(document.querySelector(selector)));
                 const picker = controls[3], send = controls[4];
                 const css = getComputedStyle(select);
                 const measure = document.createElement("canvas").getContext("2d");
                 measure.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
                 const labelWidth = measure.measureText(select.selectedOptions[0].text).width;
-                return controls.every((rect, i) => rect.width > 0 && rect.left >= Math.max(0, composer.left) &&
-                    rect.right <= Math.min(innerWidth, composer.right) && (!i || rect.left >= controls[i-1].right - 1)) &&
-                    Math.abs(picker.top + picker.height / 2 - send.top - send.height / 2) < 2 &&
-                    send.left - picker.right <= 8 && Math.abs(send.right - tools.right) < 2 &&
-                    picker.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= labelWidth + 12;
-            }"""), (width, choice)
+                return {
+                    controls: Object.fromEntries(selectors.map((name, i) => [name, controls[i]])),
+                    left: Math.max(0, composer.left), right: Math.min(innerWidth, composer.right),
+                    centerOffset: Math.abs(picker.top + picker.height / 2 - send.top - send.height / 2),
+                    sendGap: send.left - picker.right, endGap: Math.abs(send.right - tools.right),
+                    pickerInner: picker.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+                    labelWidth, font: measure.font, toolbarWidth: tools.width,
+                };
+            }""")
+            measurements = (width, choice, layout)
+            previous = None
+            for name, rect in layout["controls"].items():
+                assert rect["width"] > 0, (name, measurements)
+                assert layout["left"] <= rect["left"] < rect["right"] <= layout["right"], (name, measurements)
+                if previous is not None:
+                    assert rect["left"] >= previous["right"] - 1, (name, measurements)
+                previous = rect
+            assert layout["centerOffset"] < 2, measurements
+            assert layout["sendGap"] <= 8 and layout["endGap"] < 2, measurements
+            assert layout["pickerInner"] >= layout["labelWidth"] + 12, measurements
             assert page.locator("#deepNote").is_visible() == choice.endswith("-deep")
         assert page.locator("#deepNote").evaluate("""note => {
             const composer = document.querySelector(".composer").getBoundingClientRect();
