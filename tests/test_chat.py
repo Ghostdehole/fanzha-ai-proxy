@@ -150,6 +150,95 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["temperature"], 1.25)
         self.assertEqual(kwargs["max_tokens"], 512)
 
+    async def test_deep_chat_consumes_brief_through_eof_before_detail(self):
+        modes = []
+        saved = False
+
+        class BriefStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                nonlocal saved
+                yield b'data: {"answer":"brief"}\n\ndata: [DONE]\n\n'
+                yield b'data: {"data":{"type":"message_saved"}}\n\n'
+                saved = True
+
+        def handler(request):
+            if request.url.path.endswith("/create_session"):
+                return httpx.Response(200, json={"data": "session-1"})
+            body = json.loads(request.content)
+            self.assertEqual(body["session_id"], "session-1")
+            self.assertTrue(body["stream"])
+            modes.append(body["answer_mode"])
+            headers = {"content-type": "text/event-stream"}
+            if body["answer_mode"] == "english":
+                return httpx.Response(200, headers=headers, stream=BriefStream())
+            self.assertTrue(saved)
+            return httpx.Response(200, headers=headers, content=b'data: {"answer":"detail"}\n\ndata: [DONE]\n\n')
+
+        cfg = AppConfig(access_token="test", refresh_token="", token_state_file="", require_stream_done=True)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+            self.app.state.service = AntiFraudClient(cfg, raw)
+            result = await self.post(model="fanzha-ai-en-deep")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["choices"][0]["message"]["content"], "detail")
+        self.assertEqual(modes, ["english", "english_detailed"])
+
+    async def test_deep_chat_propagates_upstream_denials_without_replaying(self):
+        for denied_phase, status, sse_error, expected in (
+            ("session", 403, False, ["session"]),
+            ("normal", 403, False, ["session", "normal"]),
+            ("normal", 429, False, ["session", "normal"]),
+            ("normal", 429, True, ["session", "normal"]),
+            ("detailed", 403, False, ["session", "normal", "detailed"]),
+        ):
+            with self.subTest(phase=denied_phase, status=status, sse_error=sse_error):
+                calls = []
+
+                def handler(request):
+                    phase = ("session" if request.url.path.endswith("/create_session")
+                             else json.loads(request.content)["answer_mode"])
+                    calls.append(phase)
+                    if phase == denied_phase:
+                        if sse_error:
+                            return httpx.Response(200, headers={"content-type": "text/event-stream", "Retry-After": "30"},
+                                                  content=b'event: error\ndata: {"success":false,"data":{"code":429}}\n\n')
+                        return httpx.Response(status, headers={"Retry-After": "30"})
+                    if phase == "session":
+                        return httpx.Response(200, json={"data": "session-1"})
+                    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                          content=b'data: {"answer":"brief"}\n\ndata: [DONE]\n\n')
+
+                cfg = AppConfig(access_token="test", refresh_token="", token_state_file="")
+                async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as raw:
+                    self.app.state.service = AntiFraudClient(cfg, raw)
+                    result = await self.post(stream=True, model="fanzha-ai-deep")
+                self.assertEqual(result.status_code, status)
+                if status == 429:
+                    self.assertEqual(result.headers["retry-after"], "30")
+                self.assertEqual(calls, expected)
+
+    async def test_deep_brief_validates_frames_and_limits_before_opening_detail(self):
+        self.service.cfg.max_upstream_response_bytes = 120
+        self.service.cfg.require_stream_done = True
+        answer = ['data: {"answer":"brief"}', ""]
+        done = ['data: [DONE]', ""]
+        cases = [
+            (answer, 502),
+            (done, 502),
+            (answer + ['data: {"code":429}', ""], 429),
+            (answer + ['data: {"finish_reason":"content_filter"}', ""], 403),
+            (answer + done + [":" + "x" * 128], 502),
+            (answer + done + [httpx.ReadTimeout("interrupted trailer")], 504),
+        ]
+        for lines, expected in cases:
+            with self.subTest(lines=lines):
+                self.service.lines = lines
+                self.service.calls.clear()
+                result = await self.post(stream=True, model="fanzha-ai-deep")
+                self.assertEqual(result.status_code, expected)
+                self.assertEqual(len(self.service.calls), 1)
+                self.assertFalse(self.service.calls[0][1]["is_deep_mode"])
+                self.assertEqual(self.service.opened, self.service.closed)
+
     async def test_exact_modes_and_alias(self):
         for model, expected in CHAT_MODELS.items():
             result = await self.post(model=model)

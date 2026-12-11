@@ -1,40 +1,46 @@
 @echo off
-setlocal enabledelayedexpansion
-cd /d "%~dp0"
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
 
-set "PY=%~dp0.venv\Scripts\python.exe"
+set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" (
     echo [ERROR] .venv not found. See README for setup.
     pause
     exit /b 1
 )
 
-set "PORT=8088"
-set "OLDPID="
-for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:":%PORT% .*LISTENING"') do set "OLDPID=%%p"
-
-if defined OLDPID (
-    echo [WARN] Port %PORT% is already in use by PID !OLDPID!.
-    tasklist /fi "PID eq !OLDPID!" /fo table
-    echo.
-    choice /c YN /n /m "Stop that process and start a new one? [Y/N] "
-    if errorlevel 2 (
-        echo Cancelled. Close the other window or change PORT in .env.
-        pause
-        exit /b 1
-    )
-    taskkill /f /pid !OLDPID! >nul 2>&1
-    timeout /t 2 /nobreak >nul
-    netstat -ano | findstr /r /c:":%PORT% .*LISTENING" >nul && (
-        echo [ERROR] Port %PORT% is still busy. Aborting.
-        pause
-        exit /b 1
-    )
-    echo [OK] Port %PORT% freed.
+set "LISTEN_PORT="
+for /f "delims=" %%p in ('.venv\Scripts\python.exe -c "from config import config; config.validate_server(); print(config.port)"') do set "LISTEN_PORT=%%p"
+if not defined LISTEN_PORT (
+    echo [ERROR] Could not load the server configuration.
+    pause
+    exit /b 1
 )
 
-echo Starting fanzha-ai-proxy at http://127.0.0.1:%PORT% ...
-echo Open http://127.0.0.1:%PORT% in your browser for the chat UI.
-echo.
+call :find_listener
+if not defined LISTENER_PID goto start_server
+echo [WARN] Port %LISTEN_PORT% is in use by PID %LISTENER_PID%.
+tasklist /fi "PID eq %LISTENER_PID%" /fo table
+choice /c YN /n /m "Stop this process and start the proxy? [Y/N] "
+if not "%ERRORLEVEL%"=="1" exit /b 1
+
+set "CONFIRMED_PID=%LISTENER_PID%"
+call :find_listener
+if not defined LISTENER_PID goto start_server
+if not "%LISTENER_PID%"=="%CONFIRMED_PID%" (
+    echo [ERROR] The listener changed. Run the launcher again.
+    exit /b 1
+)
+taskkill /f /pid %CONFIRMED_PID% || exit /b 1
+
+:start_server
+echo Starting fanzha-ai-proxy on its configured port %LISTEN_PORT%.
 "%PY%" "%~dp0main.py"
+set "RESULT=%ERRORLEVEL%"
 pause
+exit /b %RESULT%
+
+:find_listener
+set "LISTENER_PID="
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:":%LISTEN_PORT% .*LISTENING"') do set "LISTENER_PID=%%p"
+exit /b 0

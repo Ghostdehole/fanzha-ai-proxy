@@ -62,9 +62,10 @@ class ParsedFrame:
     wait_for_eof: bool = False
 
 
-def _parse_frame(data: str, event_name: str) -> ParsedFrame:
+def _parse_frame(data: str, event_name: str, retry_after: Optional[str] = None) -> ParsedFrame:
     """Parse content and completion without mistaking metadata for an answer."""
-    if event_name.lower() in {"error", "failed", "failure"}:
+    failed_event = event_name.lower() in {"error", "failed", "failure"}
+    if failed_event and data.strip() in {"", "[DONE]"}:
         raise upstream_error("Upstream reported a stream error.")
     if data.strip() == "[DONE]":
         return ParsedFrame(finish_reason="stop")
@@ -83,13 +84,17 @@ def _parse_frame(data: str, event_name: str) -> ParsedFrame:
     nodes = [event] + ([node] if isinstance(node, dict) else [])
     finish_reason = "stop" if terminal else None
     for obj in nodes:
-        if obj.get("error") not in (None, False, "", {}, []) or obj.get("success") is False or str(obj.get("type", "")).lower() in {"error", "failed", "failure"}:
-            raise upstream_error("Upstream reported a stream error.")
         code = obj.get("code")
         if code is not None and str(code) not in ("0", "200", "10000"):
             status_code = int(code) if str(code) in {"401", "403", "429"} else 502
-            err_type = "authentication_error" if status_code == 401 else "upstream_error"
-            raise APIError("Upstream rejected the chat request.", status_code=status_code, err_type=err_type)
+            err_type = {401: "authentication_error", 403: "permission_error", 429: "rate_limit_error"}.get(status_code, "upstream_error")
+            headers = {"Retry-After": retry_after} if status_code == 429 and retry_after and len(retry_after) <= 128 else None
+            raise APIError("Upstream rejected the chat request.", status_code, err_type, headers=headers)
+    if failed_event:
+        raise upstream_error("Upstream reported a stream error.")
+    for obj in nodes:
+        if obj.get("error") not in (None, False, "", {}, []) or obj.get("success") is False or str(obj.get("type", "")).lower() in {"error", "failed", "failure"}:
+            raise upstream_error("Upstream reported a stream error.")
         if any(obj.get(key) is True for key in ("done", "finished", "is_end", "is_final")) or str(obj.get("type", "")).lower() in {"done", "end", "complete", "completed", "finish", "finished"}:
             finish_reason = "stop"
         reason = obj.get("finish_reason")
@@ -202,49 +207,39 @@ async def _events(response, max_bytes: int) -> AsyncIterator[Tuple[str, str]]:
         yield "\n".join(data_lines), event_name
 
 
-async def _warm_up_brief_answer(service, session_id, token, options, english: bool) -> None:
-    """上游的“深度研判/xxhd”是对同一会话里已有简版回答的二次展开。
-
-    新会话直接发 xxhd 只会回一句“请先获取简版回答后，再查看详细回答”，
-    因此深度模式先在同一会话里正常问一次，把简版答案读掉丢弃，再请求详情。
-    简版失败不阻断，让详情请求照常报出真实错误。
-    """
-    try:
-        async with await service.request_chat_stream(
-            session_id, options.prompt, options.files, token,
-            is_deep_mode=False, is_english_mode=english, stream=True,
-            temperature=options.temperature, max_tokens=options.max_tokens,
-        ) as warm:
-            await warm.aread()
-    except Exception:
-        logger.warning("Brief pre-answer failed for deep mode; continuing to detailed request")
-
-
 async def _chat_text(service, session_id, token, options, state: StreamState) -> AsyncIterator[str]:
     deep, english = CHAT_MODELS[options.model]
     cfg = getattr(service, "cfg", config)
+    max_bytes = getattr(cfg, "max_upstream_response_bytes", 8 * 1024 * 1024)
     try:
-        if deep:
-            await _warm_up_brief_answer(service, session_id, token, options, english)
-        async with await service.request_chat_stream(
-            session_id, options.prompt, options.files, token,
-            is_deep_mode=deep, is_english_mode=english, stream=True,
-            temperature=options.temperature, max_tokens=options.max_tokens,
-        ) as response:
-            async for raw, event_name in _events(response, getattr(cfg, "max_upstream_response_bytes", 8 * 1024 * 1024)):
-                frame = _parse_frame(raw, event_name)
-                if frame.text:
-                    state.has_text = True
-                    yield frame.text
-                if frame.finish_reason is not None:
-                    state.finish_reason = frame.finish_reason
-                    state.complete = True
-                    if not frame.wait_for_eof:
-                        break
-            if not state.has_text:
-                raise upstream_error("Upstream completed without any assistant text.")
-            if not state.complete and getattr(cfg, "require_stream_done", False):
-                raise upstream_error("Upstream stream ended without a completion marker.")
+        for detailed in ((False, True) if deep else (False,)):
+            # The upstream expands a brief answer saved in this same session.
+            # Drain its persistence trailer to EOF before requesting detail.
+            warmup = deep and not detailed
+            phase = StreamState() if warmup else state
+            async with await service.request_chat_stream(
+                session_id, options.prompt, options.files, token,
+                is_deep_mode=detailed, is_english_mode=english, stream=True,
+                temperature=options.temperature, max_tokens=options.max_tokens,
+            ) as response:
+                retry_after = getattr(response, "headers", {}).get("retry-after")
+                async for raw, event_name in _events(response, max_bytes):
+                    frame = _parse_frame(raw, event_name, retry_after)
+                    if frame.text:
+                        phase.has_text = True
+                        if not warmup:
+                            yield frame.text
+                    if frame.finish_reason is not None:
+                        if warmup and frame.finish_reason == "content_filter":
+                            raise APIError("Upstream filtered the brief answer.", 403, "permission_error")
+                        phase.finish_reason = frame.finish_reason
+                        phase.complete = True
+                        if not warmup and not frame.wait_for_eof:
+                            break
+                if not phase.has_text:
+                    raise upstream_error("Upstream completed without any assistant text.")
+                if not phase.complete and getattr(cfg, "require_stream_done", False):
+                    raise upstream_error("Upstream stream ended without a completion marker.")
     except APIError:
         raise
     except httpx.TimeoutException:
@@ -283,20 +278,10 @@ async def chat_completions(request: Request):
         options = OpenAIAdapter.validate_chat(payload, cfg.default_model, getattr(cfg, "max_chat_chars", 128000))
         # The supplied history is the sole source of context; no message hash
         # or shared upstream session can mix accounts or conversation branches.
-        async def open_stream():
-            sid = await service.create_session(token)
-            st = StreamState()
-            gen = _chat_text(service, sid, token, options, st)
-            return sid, st, gen, await gen.__anext__()
-
-        try:
-            session_id, state, upstream, first = await open_stream()
-        except APIError as denied:
-            # 上游风控偶发 403 时同一会话已被标记，换新会话重试一次通常可用。
-            if denied.status_code != 403:
-                raise
-            logger.warning("Upstream denied the chat request; retrying once with a fresh session.")
-            session_id, state, upstream, first = await open_stream()
+        session_id = await service.create_session(token)
+        state = StreamState()
+        upstream = _chat_text(service, session_id, token, options, state)
+        first = await upstream.__anext__()
     except APIError as error:
         return error.response()
     except asyncio.CancelledError:

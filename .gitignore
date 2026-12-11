@@ -1,5 +1,6 @@
 .env
 .env.local
+.env.*.tmp
 .env.*.local
 .env.txt
 

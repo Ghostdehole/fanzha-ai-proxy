@@ -12,6 +12,8 @@ from client import AntiFraudClient
 from config import AppConfig, config, logger
 from errors import APIError
 from routers import audio_router, chat_router, dashboard_router, models_router, webchat_router
+from routers.dashboard import accepts_html
+from routers.webchat import chat_auth_required
 
 
 class RequestPolicyMiddleware:
@@ -45,6 +47,9 @@ class RequestPolicyMiddleware:
                 if not message.get("more_body", False):
                     break
         except APIError as exc:
+            if (exc.status_code == 401 and scope["method"] == "GET" and scope["path"] == "/chat"
+                    and accepts_html(request.headers.get("accept", ""), explicit=True)):
+                return await chat_auth_required(exc)(scope, receive, send)
             return await exc.response()(scope, receive, send)
         cursor = iter([{"type": "http.request", "body": bytes(body), "more_body": False}])
         del body

@@ -1,65 +1,80 @@
-"""Quick self-check for the local fanzha-ai-proxy.
+"""Self-check the configured local proxy with a streaming chat request.
 
-Usage:
-    .venv\\Scripts\\python.exe test_chat.py "你的问题"
-    .venv\\Scripts\\python.exe test_chat.py "你的问题" --token 你的accessToken
-
-Reads FANZHA_ACCESS_TOKEN from .env when --token is not given.
+Run python test_chat.py ["question"] [--token UPSTREAM_ACCESS_TOKEN].
+By default the running proxy manages its own upstream credentials.
 """
+import argparse
+import json
 import sys
+
 import httpx
-from dotenv import dotenv_values
 
-BASE = "http://127.0.0.1:8088"
+from config import config
 
-def main() -> None:
-    args = [a for a in sys.argv[1:]]
-    token = ""
-    if "--token" in args:
-        i = args.index("--token")
-        token = args[i + 1] if i + 1 < len(args) else ""
-        del args[i:i + 2]
-    question = " ".join(args).strip() or "有人冒充我领导让我先垫付转账，这是诈骗吗？"
-    if not token:
-        token = (dotenv_values(".env").get("FANZHA_ACCESS_TOKEN") or "").strip()
 
-    with httpx.Client(timeout=90, trust_env=False) as c:
-        print("health:", c.get(f"{BASE}/health").json())
-        print("models:", [m["id"] for m in c.get(
-            f"{BASE}/v1/models", headers={"Authorization": "Bearer sk-no-key-needed"}
-        ).json()["data"]])
+def check(client, question, proxy_key, upstream_token):
+    health = client.get("/health")
+    health.raise_for_status()
+    print("health:", health.json())
 
-        headers = {"Authorization": f"Bearer {token or 'sk-no-key-needed'}"}
-        print("\n--- chat (stream) ---")
-        with c.stream("POST", f"{BASE}/v1/chat/completions", headers=headers, json={
-            "model": "fanzha-ai-deep",
-            "messages": [{"role": "user", "content": question}],
-            "stream": True,
-        }) as r:
-            if r.status_code != 200:
-                r.read()
-                print(f"[{r.status_code}] {r.text}")
-                if r.status_code == 401:
-                    print("\n没有可用上游令牌：把 accessToken 填进 .env 的 FANZHA_ACCESS_TOKEN，"
-                          "或用 --token 传入。")
+    headers = {"Authorization": f"Bearer {proxy_key}"} if proxy_key else {}
+    models = client.get("/v1/models", headers=headers)
+    models.raise_for_status()
+    print("models:", [model["id"] for model in models.json()["data"]])
+
+    if upstream_token:
+        headers["X-Upstream-Token"] = upstream_token
+    print("--- chat (stream) ---")
+    with client.stream("POST", "/v1/chat/completions", headers=headers, json={
+        "model": "fanzha-ai-deep",
+        "messages": [{"role": "user", "content": question}],
+        "stream": True,
+    }) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                print()
                 return
-            for line in r.iter_lines():
-                if not line or not line.startswith("data: "):
-                    continue
-                payload = line[6:]
-                if payload == "[DONE]":
-                    break
-                try:
-                    import json
-                    obj = json.loads(payload)
-                    if "error" in obj:
-                        print("\nerror:", obj["error"])
-                        continue
-                    delta = (obj.get("choices") or [{}])[0].get("delta", {}).get("content") or ""
-                    print(delta, end="", flush=True)
-                except Exception:
-                    continue
-        print()
+            event = json.loads(payload)
+            if "error" in event:
+                raise ValueError("Chat returned a stream error.")
+            for choice in event["choices"]:
+                print(choice["delta"].get("content") or "", end="", flush=True)
+        raise ValueError("Chat stream ended before [DONE].")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("question", nargs="*", help="Question to send")
+    parser.add_argument("--token", help="Optional upstream token for this chat")
+    args = parser.parse_intermixed_args(argv)
+    question = " ".join(args.question).strip() or "有人冒充我领导让我先垫付转账，这是诈骗吗？"
+    try:
+        config.validate_server()
+        host = config.host.strip("[]")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+        base_url = httpx.URL(scheme="http", host=host, port=config.port)
+        with httpx.Client(base_url=base_url, timeout=90, trust_env=False) as client:
+            check(client, question, config.proxy_api_key, args.token)
+    except httpx.HTTPStatusError as error:
+        path = error.request.url.path
+        status = error.response.status_code
+        print(f"{path} returned HTTP {status}.", file=sys.stderr)
+        if status == 401:
+            hint = "Check PROXY_API_KEY." if path == "/v1/models" else "Check proxy and upstream credentials."
+            print(hint, file=sys.stderr)
+        return 1
+    except httpx.RequestError:
+        print("Could not reach the proxy. Check HOST, PORT and the running service.", file=sys.stderr)
+        return 1
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"Self-check failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

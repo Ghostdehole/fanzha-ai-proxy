@@ -120,7 +120,7 @@ def render_dashboard_html(
     return re.sub(r"\{\{([a-z_]+)\}\}", lambda match: escaped.get(match.group(1), match.group(0)), template)
 
 
-def _accepts_html(accept: str) -> bool:
+def accepts_html(accept: str, *, explicit: bool = False) -> bool:
     """Honor explicit media types and q-values; generic browser requests get UI."""
     if not accept.strip():
         return False
@@ -145,6 +145,8 @@ def _accepts_html(accept: str) -> bool:
         major = media_type.split("/", 1)[0] + "/*"
         return entries.get(major, entries.get("*/*", 0.0))
 
+    if explicit and "text/html" not in entries:
+        return False
     html_quality, json_quality = quality("text/html"), quality("application/json")
     if "application/json" in entries and json_quality > 0 and json_quality >= html_quality:
         return False
@@ -177,9 +179,11 @@ async def health_check():
 @router.get("/")
 async def root(request: Request):
     """Browsers land on the chat UI; scripts keep the JSON liveness payload."""
-    if "text/html" in request.headers.get("accept", "").lower():
-        return RedirectResponse(url="/chat", status_code=307)
-    return await health_check()
+    if accepts_html(request.headers.get("accept", ""), explicit=True):
+        return RedirectResponse(url="/chat", status_code=307, headers={"Cache-Control": "no-store", "Vary": "Accept"})
+    response = await health_check()
+    response.headers["Vary"] = "Accept"
+    return response
 
 
 @router.get("/usage")
@@ -187,7 +191,7 @@ async def root(request: Request):
 async def check_usage(request: Request):
     """Return successful upstream telemetry or an error with its real HTTP status."""
     service = request.app.state.service
-    show_html = _accepts_html(request.headers.get("accept", ""))
+    show_html = accepts_html(request.headers.get("accept", ""))
     token = None
     error = None
     try:

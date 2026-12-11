@@ -40,7 +40,7 @@
 
 ## 令牌 (Token) 获取方式
 
-服务端依赖官方平台的身份凭证进行转发鉴权。推荐使用桌面端浏览器抓取。
+服务端使用你本人在官方平台的账号凭证。可在项目虚拟环境安装 `playwright`，再运行 `python get_token.py --browser chrome`，或在 Windows 双击 `get_token.bat` 使用 Edge。在打开的专用窗口完成登录，按提示操作后重启代理。脚本只接受官方 HTTPS 来源，每次一起更新 access token、refresh token 和可选聊天密钥。缺少的可选值会清空，切换账号后请重新导入。
 
 ### 抓取步骤
 
@@ -468,4 +468,4 @@ python -m pytest -q
 ## 贡献者
 
 - [@Ghostdehole](https://github.com/Ghostdehole)：项目原作者，协议适配与上游接口逆向
-- [@yizhipipihe](https://github.com/yizhipipihe)：网页对话界面、深度模式同会话两段式请求、403 自动重试、一键取号与启动脚本
+- [@yizhipipihe](https://github.com/yizhipipihe)：网页对话界面、深度模式同会话两段式请求、凭证导入与启动脚本

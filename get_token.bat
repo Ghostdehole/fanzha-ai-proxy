@@ -17,5 +17,7 @@ echo  A browser window will open. Please log in there.
 echo ============================================================
 echo.
 "%PY%" "%~dp0get_token.py" %*
+set "RESULT=%ERRORLEVEL%"
 echo.
 pause
+exit /b %RESULT%
